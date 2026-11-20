@@ -20,7 +20,7 @@ class MyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) =>
-      MaterialApp(title: 'Aevro', theme: aevroTheme(), home: const _Startup());
+      MaterialApp(title: 'Aedux', theme: aeduxTheme(), home: const _Startup());
 }
 
 class _Startup extends StatefulWidget {
@@ -60,7 +60,7 @@ class _StartupState extends State<_Startup> {
           identity,
           DesktopCapture(),
           computer.isEmpty
-              ? 'Aevro host'
+              ? 'Aedux host'
               : String.fromCharCodes(computer.runes.take(80)),
         );
         setState(() => _host = host);
@@ -89,7 +89,6 @@ class _StartupState extends State<_Startup> {
     if (_host case final host?) return HostPage(host);
     if (!Platform.isAndroid && !Platform.isMacOS && !Platform.isWindows) {
       return const SetupPage(
-        title: 'Aevro',
         sections: [
           StatusText(
             'Use Windows or macOS as the host and Android as the receiver.',
@@ -98,11 +97,10 @@ class _StartupState extends State<_Startup> {
       );
     }
     return SetupPage(
-      title: 'Aevro',
       sections: [
         if (_failed) ...[
-          const StatusText('Aevro could not start.'),
-          FilledButton(
+          const StatusText('Aedux could not start.'),
+          CloudButton(
             onPressed: () {
               setState(() => _failed = false);
               unawaited(_start());
@@ -110,7 +108,7 @@ class _StartupState extends State<_Startup> {
             child: const Text('Retry'),
           ),
         ] else
-          const StatusText('Starting Aevro…'),
+          const StatusText('Starting Aedux…'),
       ],
     );
   }

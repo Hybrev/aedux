@@ -30,5 +30,7 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>Aedux captures your selected Mac display to stream it to your paired Android device.</string>
 </dict>
 </plist>

@@ -8,114 +8,186 @@ import '../session/receiver_controller.dart';
 import 'shared.dart';
 
 class Viewer extends StatelessWidget {
-  const Viewer(this.receiver, {super.key});
+  const Viewer(this.receiver, {super.key, required this.onDisconnect});
 
   final ReceiverController receiver;
-
-  Widget _video() {
-    final stream = receiver.media;
-    return stream == null
-        ? const Center(child: CircularProgressIndicator(color: Colors.white))
-        : _RenderedStream(
-            key: ObjectKey(stream),
-            stream: stream,
-            onFirstFrame: receiver.videoStarted,
-          );
-  }
+  final VoidCallback onDisconnect;
 
   @override
   Widget build(BuildContext context) {
     final device = receiver.selected?.name ?? 'Computer';
-    final failed = receiver.state == ReceiverState.failed;
+    final surfaces = CloudSurfaces.of(context);
+    final anchor = largestPane(MediaQuery.of(context)).center;
     final status = switch (receiver.state) {
-      ReceiverState.idle => 'Disconnected',
-      ReceiverState.connecting => 'Connecting…',
-      ReceiverState.connected => 'Connected',
-      ReceiverState.reconnecting => 'Reconnecting…',
-      ReceiverState.failed => 'Connection lost',
+      ReceiverState.idle => ('Disconnected', Icons.link_off),
+      ReceiverState.connecting => ('Connecting…', Icons.timelapse),
+      ReceiverState.connected => ('Connected', Icons.check),
+      ReceiverState.reconnecting => ('Reconnecting…', Icons.sync),
+      ReceiverState.failed => ('Connection lost', Icons.warning_amber_outlined),
     };
-    final controls = Wrap(
-      spacing: 8,
-      runSpacing: 4,
-      alignment: WrapAlignment.center,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        if (failed)
-          FilledButton(onPressed: receiver.connect, child: const Text('Retry')),
-        TextButton(
-          style: TextButton.styleFrom(foregroundColor: Colors.white).copyWith(
-            side: WidgetStateProperty.resolveWith(
-              (states) => states.contains(WidgetState.focused)
-                  ? const BorderSide(color: Colors.white, width: 2)
-                  : null,
-            ),
-          ),
-          onPressed: receiver.disconnect,
-          child: Text(failed ? 'Choose another computer' : 'Disconnect'),
-        ),
-      ],
-    );
+
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) unawaited(receiver.disconnect());
+        if (!didPop) onDisconnect();
       },
-      child: Scaffold(
-        backgroundColor: charcoal,
-        body: DisplayFeatureSubScreen(
-          anchorPoint: largestPane(MediaQuery.of(context)).center,
-          child: SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: LayoutBuilder(
-                builder: (context, bounds) {
-                  final statusWidget = Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      '$device · ${modeName(receiver.mode == DisplayMode.extend)} · $status',
-                      textAlign: TextAlign.center,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: silver),
-                    ),
-                  );
-                  if (bounds.maxHeight < 150) {
-                    return Stack(
+      child: receiver.state == ReceiverState.failed
+          ? DisplayFeatureSubScreen(
+              anchorPoint: anchor,
+              child: SetupPage(
+                title: status.$1,
+                sections: [
+                  StatusPanel(
+                    title: device,
+                    icon: status.$2,
+                    detail: receiver.message ?? 'Could not connect to $device.',
+                    action: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
                       children: [
-                        if (!failed) Positioned.fill(child: _video()),
-                        Align(
-                          alignment: Alignment.bottomCenter,
-                          child: ColoredBox(color: charcoal, child: controls),
+                        CloudButton(
+                          onPressed: receiver.connect,
+                          child: const Text('Retry'),
+                        ),
+                        CloudButton(
+                          variant: CloudButtonVariant.text,
+                          onPressed: onDisconnect,
+                          child: const Text('Choose another device'),
                         ),
                       ],
-                    );
-                  }
-                  return Column(
-                    children: [
-                      const SizedBox(height: 8),
-                      statusWidget,
-                      Expanded(
-                        child: failed
-                            ? Center(
-                                child: Text(
-                                  receiver.message ?? status,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(color: Colors.white),
-                                ),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          : Scaffold(
+              backgroundColor: surfaces.viewer,
+              body: DisplayFeatureSubScreen(
+                anchorPoint: anchor,
+                child: SafeArea(
+                  minimum: const EdgeInsets.all(16),
+                  child: _ViewerLayout(
+                    header: Wrap(
+                      spacing: 16,
+                      runSpacing: 4,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        StatusText(status.$1, icon: status.$2, color: Colors.white),
+                        Text(
+                          '${modeName(receiver.mode == DisplayMode.extend)} · Wi-Fi',
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                            color: surfaces.viewerSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                    stage: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: ColoredBox(
+                        color: surfaces.viewerStage,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            if (receiver.media case final stream?)
+                              _RenderedStream(
+                                key: ObjectKey(stream),
+                                stream: stream,
+                                onFirstFrame: receiver.videoStarted,
+                              ),
+                            if (receiver.state == ReceiverState.reconnecting)
+                              _ViewerProgress(
+                                label: 'Trying to resume the session with $device.',
+                                indicator: Icons.sync,
                               )
-                            : _video(),
+                            else if (receiver.media == null)
+                              _ViewerProgress(label: 'Opening the display on $device.'),
+                          ],
+                        ),
                       ),
-                      controls,
-                    ],
-                  );
-                },
+                    ),
+                    controls: Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: CloudButton(
+                        variant: CloudButtonVariant.viewer,
+                        onPressed: onDisconnect,
+                        child: const Text('Disconnect'),
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ),
-          ),
-        ),
-      ),
     );
   }
+}
+
+class _ViewerLayout extends StatelessWidget {
+  const _ViewerLayout({
+    required this.header,
+    required this.stage,
+    required this.controls,
+  });
+
+  final Widget header;
+  final Widget stage;
+  final Widget controls;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, bounds) {
+      final textScale = MediaQuery.textScalerOf(context).scale(16) / 16;
+      final compact = bounds.maxHeight < 180 + 48 * textScale;
+      final content = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [
+          header,
+          if (compact)
+            SizedBox(height: 136, child: stage)
+          else
+            Expanded(child: stage),
+          controls,
+        ],
+      );
+      return compact ? SingleChildScrollView(child: content) : content;
+    },
+  );
+}
+
+class _ViewerProgress extends StatelessWidget {
+  const _ViewerProgress({required this.label, this.indicator});
+
+  final String label;
+  final IconData? indicator;
+
+  @override
+  Widget build(BuildContext context) => ColoredBox(
+    color: CloudSurfaces.of(context).viewerStage,
+    child: Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 12,
+          children: [
+            if (indicator case final icon?)
+              Icon(icon, color: Colors.white)
+            else
+              const SizedBox.square(
+                dimension: 24,
+                child: CircularProgressIndicator(color: Colors.white),
+              ),
+            Text(
+              label,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 class _RenderedStream extends StatefulWidget {
@@ -173,7 +245,10 @@ class _RenderedStreamState extends State<_RenderedStream> {
           child: CircularProgressIndicator(color: Colors.white),
         );
       }
-      return RTCVideoView(_renderer);
+      return RTCVideoView(
+        _renderer,
+        objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+      );
     },
   );
 }

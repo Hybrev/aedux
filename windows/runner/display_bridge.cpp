@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-#include "../virtual_display_driver/AevroDisplayIo.h"
+#include "../virtual_display_driver/AeduxDisplayIo.h"
 
 namespace {
 struct DriverInterface {
@@ -44,12 +44,12 @@ DriverInterface ReadDeviceInterface(HDEVINFO devices,
 
 DriverInterface FindDriver() {
   const HDEVINFO devices = SetupDiGetClassDevsW(
-      &kAevroDisplayInterface, nullptr, nullptr, DIGCF_DEVICEINTERFACE | DIGCF_PRESENT);
+      &kAeduxDisplayInterface, nullptr, nullptr, DIGCF_DEVICEINTERFACE | DIGCF_PRESENT);
   if (devices == INVALID_HANDLE_VALUE) return {};
   SP_DEVICE_INTERFACE_DATA data = {};
   data.cbSize = sizeof(data);
   DriverInterface driver;
-  if (SetupDiEnumDeviceInterfaces(devices, nullptr, &kAevroDisplayInterface, 0, &data)) {
+  if (SetupDiEnumDeviceInterfaces(devices, nullptr, &kAeduxDisplayInterface, 0, &data)) {
     driver = ReadDeviceInterface(devices, data);
   }
   SetupDiDestroyDeviceInfoList(devices);
@@ -107,7 +107,7 @@ BOOL CALLBACK AddMonitor(HMONITOR monitor, HDC, LPRECT, LPARAM context) {
 }  // namespace
 
 DisplayBridge::DisplayBridge(flutter::BinaryMessenger* messenger)
-    : channel_(messenger, "aevro/display",
+    : channel_(messenger, "aedux/display",
                &flutter::StandardMethodCodec::GetInstance()) {
   channel_.SetMethodCallHandler(
       [this](const auto& call, auto result) { Handle(call, *result); });
@@ -130,7 +130,7 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
     }
     const auto driver = FindDriver();
     if (driver.path.empty()) {
-      result.Error("driver_missing", "Install the Aevro virtual display driver or use Mirror.");
+      result.Error("driver_missing", "Install the Aedux virtual display driver or use Mirror.");
       return;
     }
     lease_ = CreateFileW(driver.path.c_str(), GENERIC_WRITE,
@@ -138,7 +138,7 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
                          FILE_ATTRIBUTE_NORMAL, nullptr);
     DWORD returned = 0;
     if (lease_ == INVALID_HANDLE_VALUE ||
-        !DeviceIoControl(lease_, kAevroAttachDisplay, nullptr, 0, nullptr, 0,
+        !DeviceIoControl(lease_, kAeduxAttachDisplay, nullptr, 0, nullptr, 0,
                          &returned, nullptr)) {
       Remove();
       result.Error("display_unavailable", "Windows could not attach the virtual display.");

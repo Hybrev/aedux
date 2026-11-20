@@ -11,7 +11,7 @@ import 'package:path_provider/path_provider.dart';
 const linkPort = 42617;
 const discoveryPort = 42618;
 const leaseWindow = Duration(seconds: 45);
-const _probe = 'aevro-discover/1';
+const _probe = 'aedux-discover/1';
 const _maxMessageBytes = 256 * 1024;
 final _random = Random.secure();
 
@@ -94,7 +94,7 @@ class PairInvite {
   final String code;
 
   String get qr => Uri(
-    scheme: 'aevro',
+    scheme: 'aedux',
     host: host.address,
     path: '/pair',
     queryParameters: {'fingerprint': host.pin, 'code': code},
@@ -109,7 +109,7 @@ class PairInvite {
   factory PairInvite.fromQr(String raw) {
     final uri = Uri.tryParse(raw);
     if (uri == null ||
-        uri.scheme != 'aevro' ||
+        uri.scheme != 'aedux' ||
         uri.path != '/pair' ||
         uri.queryParameters['fingerprint']?.length != 64) {
       throw const LinkException(
@@ -180,7 +180,7 @@ class HostIdentity {
         final keys = CryptoUtils.generateRSAKeyPair(keySize: 2048);
         final privateKey = keys.privateKey as RSAPrivateKey;
         final csr = X509Utils.generateRsaCsrPem(
-          {'CN': 'Aevro local host'},
+          {'CN': 'Aedux local host'},
           privateKey,
           keys.publicKey as RSAPublicKey,
         );

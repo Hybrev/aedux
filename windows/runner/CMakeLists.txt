@@ -35,10 +35,10 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX" "LIB_WEBRTC_API_DLL
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-set(AEVRO_LIBWEBRTC "${FLUTTER_MANAGED_DIR}/ephemeral/.plugin_symlinks/flutter_webrtc/third_party/libwebrtc")
-target_include_directories(${BINARY_NAME} PRIVATE "${AEVRO_LIBWEBRTC}/include")
+set(AEDUX_LIBWEBRTC "${FLUTTER_MANAGED_DIR}/ephemeral/.plugin_symlinks/flutter_webrtc/third_party/libwebrtc")
+target_include_directories(${BINARY_NAME} PRIVATE "${AEDUX_LIBWEBRTC}/include")
 target_link_libraries(${BINARY_NAME} PRIVATE
-  "${AEVRO_LIBWEBRTC}/lib/libwebrtc.dll.lib"
+  "${AEDUX_LIBWEBRTC}/lib/libwebrtc.dll.lib"
   "dwmapi.lib" "setupapi.lib" "d3d11.lib" "windowsapp.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 

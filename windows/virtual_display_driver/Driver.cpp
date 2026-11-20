@@ -16,7 +16,7 @@ Environment:
 --*/
 
 #include "Driver.h"
-#include "AevroDisplayIo.h"
+#include "AeduxDisplayIo.h"
 #include "Driver.tmh"
 
 using namespace std;
@@ -79,8 +79,8 @@ extern "C" DRIVER_INITIALIZE DriverEntry;
 
 EVT_WDF_DRIVER_DEVICE_ADD IddSampleDeviceAdd;
 EVT_WDF_DEVICE_D0_ENTRY IddSampleDeviceD0Entry;
-EVT_WDF_FILE_CLEANUP AevroFileCleanup;
-EVT_IDD_CX_DEVICE_IO_CONTROL AevroDeviceControl;
+EVT_WDF_FILE_CLEANUP AeduxFileCleanup;
+EVT_IDD_CX_DEVICE_IO_CONTROL AeduxDeviceControl;
 
 EVT_IDD_CX_ADAPTER_INIT_FINISHED IddSampleAdapterInitFinished;
 EVT_IDD_CX_ADAPTER_COMMIT_MODES IddSampleAdapterCommitModes;
@@ -174,10 +174,10 @@ NTSTATUS IddSampleDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT pDeviceInit)
 
     WDF_FILEOBJECT_CONFIG fileConfig;
     WDF_FILEOBJECT_CONFIG_INIT(&fileConfig, WDF_NO_EVENT_CALLBACK,
-                               WDF_NO_EVENT_CALLBACK, AevroFileCleanup);
+                               WDF_NO_EVENT_CALLBACK, AeduxFileCleanup);
     WdfDeviceInitSetFileObjectConfig(pDeviceInit, &fileConfig, WDF_NO_OBJECT_ATTRIBUTES);
 
-    IddConfig.EvtIddCxDeviceIoControl = AevroDeviceControl;
+    IddConfig.EvtIddCxDeviceIoControl = AeduxDeviceControl;
     IddConfig.EvtIddCxAdapterInitFinished = IddSampleAdapterInitFinished;
 
     IddConfig.EvtIddCxParseMonitorDescription = IddSampleParseMonitorDescription;
@@ -215,7 +215,7 @@ NTSTATUS IddSampleDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT pDeviceInit)
     auto* context = WdfObjectGet_IndirectDeviceContextWrapper(Device);
     context->pContext = new IndirectDeviceContext(Device);
 
-    Status = WdfDeviceCreateDeviceInterface(Device, &kAevroDisplayInterface, nullptr);
+    Status = WdfDeviceCreateDeviceInterface(Device, &kAeduxDisplayInterface, nullptr);
     if (!NT_SUCCESS(Status))
     {
         return Status;
@@ -237,10 +237,10 @@ NTSTATUS IddSampleDeviceD0Entry(WDFDEVICE Device, WDF_POWER_DEVICE_STATE Previou
 }
 
 _Use_decl_annotations_
-VOID AevroDeviceControl(WDFDEVICE device, WDFREQUEST request, size_t outputLength,
+VOID AeduxDeviceControl(WDFDEVICE device, WDFREQUEST request, size_t outputLength,
                         size_t inputLength, ULONG code)
 {
-    if (code != kAevroAttachDisplay || outputLength != 0 || inputLength != 0)
+    if (code != kAeduxAttachDisplay || outputLength != 0 || inputLength != 0)
     {
         WdfRequestComplete(request, STATUS_INVALID_DEVICE_REQUEST);
         return;
@@ -250,7 +250,7 @@ VOID AevroDeviceControl(WDFDEVICE device, WDFREQUEST request, size_t outputLengt
 }
 
 _Use_decl_annotations_
-VOID AevroFileCleanup(WDFFILEOBJECT file)
+VOID AeduxFileCleanup(WDFFILEOBJECT file)
 {
     auto* context = WdfObjectGet_IndirectDeviceContextWrapper(WdfFileObjectGetDevice(file));
     if (context != nullptr && context->pContext != nullptr)
@@ -484,9 +484,9 @@ void IndirectDeviceContext::InitAdapter()
     AdapterCaps.EndPointDiagnostics.TransmissionType = IDDCX_TRANSMISSION_TYPE_WIRED_OTHER;
 
     // Declare your device strings for telemetry (required)
-    AdapterCaps.EndPointDiagnostics.pEndPointFriendlyName = L"Aevro Virtual Display";
-    AdapterCaps.EndPointDiagnostics.pEndPointManufacturerName = L"Aevro";
-    AdapterCaps.EndPointDiagnostics.pEndPointModelName = L"Aevro virtual monitor";
+    AdapterCaps.EndPointDiagnostics.pEndPointFriendlyName = L"Aedux Virtual Display";
+    AdapterCaps.EndPointDiagnostics.pEndPointManufacturerName = L"Aedux";
+    AdapterCaps.EndPointDiagnostics.pEndPointModelName = L"Aedux virtual monitor";
 
     // Declare your hardware and firmware versions (required)
     IDDCX_ENDPOINT_VERSION Version = {};

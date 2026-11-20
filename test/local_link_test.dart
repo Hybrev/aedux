@@ -60,7 +60,7 @@ void main() {
   test(
     'Pinned TLS requires approval and a revoked phone loses access',
     () async {
-      final directory = await Directory.systemTemp.createTemp('aevro-test-');
+      final directory = await Directory.systemTemp.createTemp('aedux-test-');
       final store = LocalStore(directory);
       final identity = await HostIdentity.load(store);
       final capture = TestCapture();

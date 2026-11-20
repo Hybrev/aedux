@@ -68,7 +68,7 @@
                                            configuration:configuration
                                                 delegate:nil];
       NSError *outputError = nil;
-      dispatch_queue_t queue = dispatch_queue_create("aevro.screen.capture", DISPATCH_QUEUE_SERIAL);
+      dispatch_queue_t queue = dispatch_queue_create("aedux.screen.capture", DISPATCH_QUEUE_SERIAL);
       if (![stream addStreamOutput:self type:SCStreamOutputTypeScreen
            sampleHandlerQueue:queue error:&outputError]) {
         self.source = nil;

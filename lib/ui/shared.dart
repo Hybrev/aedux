@@ -1,71 +1,120 @@
 import 'package:material_ui/material_ui.dart';
 
-const cloudWhite = Color(0xfff7f7f7);
-const charcoal = Color(0xff191919);
-const graphite = Color(0xff595959);
-const mist = Color(0xffeeeeee);
-const silver = Color(0xffd7d7d7);
+import '../session/local_link.dart';
+import 'cloud_theme.dart';
 
-ThemeData aevroTheme() {
-  final colors = const ColorScheme.light(
-    primary: charcoal,
-    onPrimary: Colors.white,
-    surface: cloudWhite,
-    onSurface: charcoal,
-    onSurfaceVariant: graphite,
-    outline: Color(0xff858585),
-  );
-  final theme = ThemeData(
-    colorScheme: colors,
-    scaffoldBackgroundColor: cloudWhite,
-  );
-  final focusBorder = WidgetStateProperty.resolveWith<BorderSide?>(
-    (states) => states.contains(WidgetState.focused)
-        ? const BorderSide(width: 2, color: graphite)
-        : null,
-  );
-  return theme.copyWith(
-    filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(
-        minimumSize: const Size(48, 48),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      ).copyWith(side: focusBorder),
-    ),
-    textButtonTheme: TextButtonThemeData(
-      style: TextButton.styleFrom(minimumSize: const Size(48, 48))
-          .copyWith(side: focusBorder),
-    ),
-    inputDecorationTheme: const InputDecorationThemeData(
-      border: OutlineInputBorder(),
-    ),
-  );
+export 'cloud_theme.dart';
+
+class CloudButton extends StatelessWidget {
+  const CloudButton({
+    super.key,
+    required this.onPressed,
+    required this.child,
+    this.variant = CloudButtonVariant.primary,
+    this.icon,
+  });
+
+  final VoidCallback? onPressed;
+  final Widget child;
+  final CloudButtonVariant variant;
+  final Widget? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = cloudButtonStyle(
+      variant,
+      reduceMotion: MediaQuery.disableAnimationsOf(context),
+    );
+    final content = icon == null
+        ? child
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            spacing: 8,
+            children: [ExcludeSemantics(child: icon!), Flexible(child: child)],
+          );
+    return FocusRing(
+      color: variant == CloudButtonVariant.viewer ? Colors.white : charcoal,
+      child: variant == CloudButtonVariant.text
+          ? TextButton(onPressed: onPressed, style: style, child: content)
+          : FilledButton(onPressed: onPressed, style: style, child: content),
+    );
+  }
 }
 
 class SetupPage extends StatelessWidget {
   const SetupPage({
     super.key,
-    required this.title,
+    this.title,
     required this.sections,
+    this.actions = const [],
     this.width = 520,
+    this.desktop = false,
   });
 
-  final String title;
+  final String? title;
   final List<Widget> sections;
+  final List<Widget> actions;
   final double width;
+  final bool desktop;
 
   @override
   Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      backgroundColor: desktop ? Theme.of(context).colorScheme.surface : null,
+      title: Row(
+        children: [
+          if (ModalRoute.of(context)?.canPop != true) ...[
+            const Icon(Icons.desktop_windows_outlined, size: 20),
+            const SizedBox(width: 12),
+          ],
+          const Flexible(child: Text('Aedux')),
+        ],
+      ),
+      bottom: desktop
+          ? const PreferredSize(
+              preferredSize: Size.fromHeight(1),
+              child: Divider(height: 1),
+            )
+          : null,
+    ),
     body: SafeArea(
+      top: false,
       child: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
           constraints: BoxConstraints(maxWidth: width),
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 28, 20, 24),
-            children: [
-              Text(title, style: Theme.of(context).textTheme.headlineMedium),
-              const SizedBox(height: 24),
-              ...sections,
+          child: CustomScrollView(
+            key: ValueKey(title),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            slivers: [
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(
+                  desktop ? 32 : 20, 24, desktop ? 32 : 20, 24,
+                ),
+                sliver: SliverList(
+                  delegate: SliverChildListDelegate([
+                    if (title case final heading?) ...[
+                      ScreenTitle(heading, desktop: desktop),
+                      const SizedBox(height: 24),
+                    ],
+                    ...sections,
+                  ]),
+                ),
+              ),
+              if (actions.isNotEmpty)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: 8,
+                      children: actions,
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
@@ -74,19 +123,290 @@ class SetupPage extends StatelessWidget {
   );
 }
 
-class StatusText extends StatelessWidget {
-  const StatusText(this.text, {super.key});
+class ScreenTitle extends StatelessWidget {
+  const ScreenTitle(this.text, {super.key, this.desktop = false});
 
   final String text;
+  final bool desktop;
+
+  @override
+  Widget build(BuildContext context) {
+    final type = Theme.of(context).textTheme;
+    return Semantics(
+      header: true,
+      child: Text(text, style: desktop ? type.headlineLarge : type.headlineMedium),
+    );
+  }
+}
+
+class CloudPanel extends StatelessWidget {
+  const CloudPanel({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: Theme.of(context).colorScheme.surface,
+    borderRadius: BorderRadius.circular(12),
+    child: Padding(padding: const EdgeInsets.all(16), child: child),
+  );
+}
+
+class StatusText extends StatelessWidget {
+  const StatusText(this.text, {super.key, this.icon, this.color});
+
+  final String text;
+  final IconData? icon;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) => Semantics(
     liveRegion: true,
     child: Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Text(text),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon case final symbol?) ...[
+            ExcludeSemantics(child: Icon(symbol, color: color, size: 20)),
+            const SizedBox(width: 8),
+          ],
+          Flexible(
+            child: Text(
+              text,
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                color: color,
+              ),
+            ),
+          ),
+        ],
+      ),
     ),
   );
 }
 
+class StatusPanel extends StatelessWidget {
+  const StatusPanel({
+    super.key,
+    required this.title,
+    required this.icon,
+    this.detail,
+    this.action,
+  });
+
+  final String title;
+  final IconData icon;
+  final String? detail;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) => CloudPanel(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        StatusText(title, icon: icon),
+        if (detail case final text?) Text(
+          text,
+          style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+        ),
+        if (action case final button?) ...[
+          const SizedBox(height: 8),
+          button,
+        ],
+      ],
+    ),
+  );
+}
+
+class DeviceRow extends StatelessWidget {
+  const DeviceRow({
+    super.key,
+    required this.name,
+    required this.icon,
+    this.detail,
+    this.selected = false,
+    this.onTap,
+  });
+
+  final String name;
+  final IconData icon;
+  final String? detail;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => FocusRing(
+    child: ExcludeFocus(
+      excluding: onTap == null,
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        leading: Icon(icon),
+        title: Text(name, style: Theme.of(context).textTheme.titleMedium),
+        subtitle: detail == null
+            ? null
+            : Text(detail!, style: Theme.of(context).textTheme.bodySmall),
+        selected: selected,
+        selectedTileColor: CloudSurfaces.of(context).selected,
+        selectedColor: charcoal,
+        onTap: onTap,
+        trailing: selected
+            ? const ExcludeSemantics(child: Icon(Icons.check))
+            : null,
+      ),
+    ),
+  );
+}
+
+class FocusRing extends StatefulWidget {
+  const FocusRing({
+    super.key,
+    required this.child,
+    this.color = charcoal,
+    this.radius = 10,
+  });
+
+  final Widget child;
+  final Color color;
+  final double radius;
+
+  @override
+  State<FocusRing> createState() => _FocusRingState();
+}
+
+class _FocusRingState extends State<FocusRing> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) => Focus(
+    canRequestFocus: false,
+    includeSemantics: false,
+    onFocusChange: (focused) => setState(() => _focused = focused),
+    child: Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(widget.radius + 4),
+        border: Border.all(
+          width: 2,
+          color: _focused ? widget.color : Colors.transparent,
+        ),
+      ),
+      child: widget.child,
+    ),
+  );
+}
+
+class DisplayModePicker extends StatelessWidget {
+  const DisplayModePicker({
+    super.key,
+    required this.mode,
+    required this.canExtend,
+    required this.onChanged,
+  });
+
+  final DisplayMode mode;
+  final bool canExtend;
+  final ValueChanged<DisplayMode> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    spacing: 8,
+    children: [
+      Text('Display mode', style: Theme.of(context).textTheme.labelLarge),
+      LayoutBuilder(
+        builder: (context, bounds) {
+          final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+          final segmentStyle =
+              TextButtonTheme.of(context).style ?? const ButtonStyle();
+          return DecoratedBox(
+            decoration: BoxDecoration(
+              color: CloudSurfaces.of(context).selected,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: TextButtonTheme(
+                data: TextButtonThemeData(
+                  style: segmentStyle.copyWith(
+                    side: WidgetStateProperty.resolveWith(
+                      (states) => states.contains(WidgetState.focused)
+                          ? const BorderSide(color: charcoal, width: 2)
+                          : BorderSide.none,
+                    ),
+                  ),
+                ),
+                child: SegmentedButton<DisplayMode>(
+                  direction: bounds.maxWidth < 220 * textScale
+                      ? Axis.vertical
+                      : Axis.horizontal,
+                  expandedInsets: EdgeInsets.zero,
+                  selectedIcon: const Icon(Icons.check, size: 18),
+                  segments: [
+                    ButtonSegment(
+                      value: DisplayMode.extend,
+                      label: const Text('Extend'),
+                      enabled: canExtend,
+                      icon: canExtend ? null : const Icon(Icons.block, size: 18),
+                    ),
+                    const ButtonSegment(
+                      value: DisplayMode.mirror,
+                      label: Text('Mirror'),
+                    ),
+                  ],
+                  selected: {mode},
+                  onSelectionChanged: (selection) => onChanged(selection.single),
+                  style: SegmentedButton.styleFrom(
+                    foregroundColor: charcoal,
+                    selectedForegroundColor: charcoal,
+                    selectedBackgroundColor: Colors.white,
+                    disabledForegroundColor: graphite,
+                    minimumSize: const Size(48, 48),
+                    side: BorderSide.none,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12, vertical: 8,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+      Text(
+        !canExtend
+            ? 'Extend is unavailable on this computer.'
+            : mode == DisplayMode.extend
+            ? 'Use this phone as a separate screen.'
+            : 'Show the same content as the computer.',
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+    ],
+  );
+}
+
 String modeName(bool extend) => extend ? 'Extend' : 'Mirror';
+
+Future<bool> confirmForget(BuildContext context, String device) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: Text('Forget $device?'),
+        content: const Text('This device will need to pair again.'),
+        actions: [
+          CloudButton(
+            variant: CloudButtonVariant.secondary,
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          CloudButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Forget device'),
+          ),
+        ],
+      ),
+    ) ?? false;

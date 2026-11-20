@@ -413,7 +413,7 @@ class ReceiverController extends ChangeNotifier {
             height is num &&
             fps is num) {
           debugPrint(
-            'Aevro video: ${width.toInt()}x${height.toInt()} at ${fps.toStringAsFixed(1)} fps',
+            'Aedux video: ${width.toInt()}x${height.toInt()} at ${fps.toStringAsFixed(1)} fps',
           );
         }
       }

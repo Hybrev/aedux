@@ -7,7 +7,7 @@
 #include <vector>
 
 namespace {
-constexpr wchar_t kHardwareId[] = L"Root\\AevroVirtualDisplay\0";
+constexpr wchar_t kHardwareId[] = L"Root\\AeduxVirtualDisplay\0";
 
 bool Exists(HDEVINFO devices) {
   SP_DEVINFO_DATA entry = {};
@@ -49,7 +49,7 @@ DWORD Install(const wchar_t* path, BOOL* reboot) {
   DWORD error = ERROR_SUCCESS;
   if (!present) {
     if (SetupDiCreateDeviceInfoW(devices, class_name, &display_class,
-        L"Aevro Virtual Display", nullptr, DICD_GENERATE_ID, &created_device) &&
+        L"Aedux Virtual Display", nullptr, DICD_GENERATE_ID, &created_device) &&
         SetupDiSetDeviceRegistryPropertyW(devices, &created_device, SPDRP_HARDWAREID,
             reinterpret_cast<const BYTE*>(kHardwareId), sizeof(kHardwareId)) &&
         SetupDiCallClassInstaller(DIF_REGISTERDEVICE, devices, &created_device)) {
@@ -77,16 +77,16 @@ DWORD Install(const wchar_t* path, BOOL* reboot) {
 
 int wmain(int argc, wchar_t** argv) {
   if (argc != 2) {
-    fwprintf(stderr, L"Usage from an elevated command prompt: install_aevro_display <signed driver INF>\n");
+    fwprintf(stderr, L"Usage from an elevated command prompt: install_aedux_display <signed driver INF>\n");
     return ERROR_INVALID_PARAMETER;
   }
 
   BOOL reboot = FALSE;
   const DWORD result = Install(argv[1], &reboot);
   if (result != ERROR_SUCCESS) {
-    fwprintf(stderr, L"Could not install the Aevro virtual display driver (error %lu).\n", result);
+    fwprintf(stderr, L"Could not install the Aedux virtual display driver (error %lu).\n", result);
     return static_cast<int>(result);
   }
-  wprintf(L"Aevro virtual display driver installed.\n");
+  wprintf(L"Aedux virtual display driver installed.\n");
   return reboot ? ERROR_SUCCESS_REBOOT_REQUIRED : ERROR_SUCCESS;
 }

@@ -20,7 +20,7 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: aevroTheme(),
+        theme: aeduxTheme(),
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context)
               .copyWith(textScaler: const TextScaler.linear(2)),
@@ -37,6 +37,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Computer address'), findsOneWidget);
     expect(find.text('Pairing code'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Request pairing'),
+      160,
+      scrollable: find.ancestor(
+        of: find.byType(SliverList),
+        matching: find.byType(Scrollable),
+      ),
+    );
     await tester.tap(find.text('Request pairing'));
     await tester.pumpAndSettle();
     expect(find.text('Enter a phone name up to 80 characters.'), findsNothing);

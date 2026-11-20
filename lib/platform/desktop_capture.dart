@@ -6,7 +6,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../session/local_link.dart';
 import '../session/peer.dart';
 
-const _channel = MethodChannel('aevro/display');
+const _channel = MethodChannel('aedux/display');
 
 class DesktopScreen {
   const DesktopScreen(this.id, this.name);
@@ -27,16 +27,34 @@ class DesktopCapture {
 
   Future<bool> requestScreenAccess() async {
     if (!Platform.isMacOS) return true;
-    return await _channel.invokeMethod<bool>('requestScreenAccess') ?? false;
+    try {
+      return await _channel.invokeMethod<bool>('requestScreenAccess') ?? false;
+    } on MissingPluginException {
+      throw _displayBridgeUnavailable;
+    } on PlatformException catch (failure) {
+      throw LinkException(
+        failure.message ?? 'The Mac could not check screen recording access.',
+        failure.code == 'screen_access_denied' ? 403 : 503,
+      );
+    }
   }
 
   Future<List<DesktopScreen>> screens() async {
-    final entries =
-        await _channel.invokeListMethod<Map<Object?, Object?>>('screens') ?? [];
-    return [
-      for (final screen in entries)
-        DesktopScreen(screen['id'] as String, screen['name'] as String),
-    ];
+    try {
+      final entries =
+          await _channel.invokeListMethod<Map<Object?, Object?>>('screens') ?? [];
+      return [
+        for (final screen in entries)
+          DesktopScreen(screen['id'] as String, screen['name'] as String),
+      ];
+    } on MissingPluginException {
+      throw _displayBridgeUnavailable;
+    } on PlatformException catch (failure) {
+      throw LinkException(
+        failure.message ?? 'Could not read the desktop displays.',
+        503,
+      );
+    }
   }
 
   Future<CapturedDesktop> start(DisplayMode mode, String? mirrorSource) async {
@@ -88,7 +106,7 @@ class DesktopCapture {
           409,
         );
       }
-      final stream = await createLocalMediaStream('aevro-desktop');
+      final stream = await createLocalMediaStream('aedux-desktop');
       try {
         await _channel.invokeMethod<void>('startCapture', {
           'display': sourceId,
@@ -112,11 +130,14 @@ class DesktopCapture {
         rethrow;
       }
       return _MacDesktop(stream, remove);
+    } on MissingPluginException {
+      if (created) await _remove();
+      throw _displayBridgeUnavailable;
     } on PlatformException catch (failure) {
       if (created) await _remove();
       throw LinkException(
         failure.message ?? 'Could not capture the selected display.',
-        409,
+        failure.code == 'screen_access_denied' ? 403 : 409,
       );
     } catch (_) {
       if (created) await _remove();
@@ -147,6 +168,11 @@ class DesktopCapture {
 
   Future<void> _remove() => _channel.invokeMethod<void>('remove');
 }
+
+const _displayBridgeUnavailable = LinkException(
+  'The desktop capture bridge is unavailable. Quit and relaunch the host after rebuilding it.',
+  503,
+);
 
 abstract interface class CapturedDesktop {
   Future<HostPeer> connect(String offer);

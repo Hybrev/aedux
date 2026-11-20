@@ -16,7 +16,7 @@ DriverVer= ; TODO: set DriverVer in stampinf property pages
 %ManufacturerName%=Standard,NT$ARCH$.10.0...22000
 
 [Standard.NT$ARCH$.10.0...22000]
-%DeviceName%=MyDevice_Install, Root\AevroVirtualDisplay
+%DeviceName%=MyDevice_Install, Root\AeduxVirtualDisplay
 
 [SourceDisksFiles]
 IddSampleDriver.dll=1
@@ -39,7 +39,7 @@ AddReg = MyDevice_HardwareDeviceSettings
 [MyDevice_HardwareDeviceSettings]
 HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)(A;;GA;;;UD)"
 HKR,, "UpperFilters",  %REG_MULTI_SZ%, "IndirectKmd"
-HKR, "WUDF", "DeviceGroupId", %REG_SZ%, "AevroVirtualDisplayGroup" ; TODO: edit driver group name, see README.md for more info
+HKR, "WUDF", "DeviceGroupId", %REG_SZ%, "AeduxVirtualDisplayGroup" ; TODO: edit driver group name, see README.md for more info
 
 [MyDevice_Install.NT.Services]
 Include=WUDFRD.inf
@@ -64,9 +64,9 @@ IddSampleDriver.dll
 ; =================== Generic ==================================
 
 [Strings]
-ManufacturerName="Aevro"
-DiskName = "Aevro Virtual Display Setup"
-DeviceName="Aevro Virtual Display"
+ManufacturerName="Aedux"
+DiskName = "Aedux Virtual Display Setup"
+DeviceName="Aedux Virtual Display"
 
 REG_MULTI_SZ  = 0x00010000
 REG_SZ        = 0x00000000

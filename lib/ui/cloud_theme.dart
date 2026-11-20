@@ -1,0 +1,197 @@
+import 'package:material_ui/material_ui.dart';
+
+const cloudWhite = Color(0xfff7f7f7);
+const charcoal = Color(0xff191919);
+const graphite = Color(0xff595959);
+const mist = Color(0xffeeeeee);
+const silver = Color(0xffd7d7d7);
+const slate = Color(0xff858585);
+
+enum CloudButtonVariant { primary, secondary, text, viewer }
+
+ButtonStyle cloudButtonStyle(
+  CloudButtonVariant variant, {
+  required bool reduceMotion,
+}) {
+  final (background, hover, foreground) = switch (variant) {
+    CloudButtonVariant.primary => (charcoal, graphite, Colors.white),
+    CloudButtonVariant.secondary => (mist, silver, charcoal),
+    CloudButtonVariant.text => (Colors.transparent, mist, charcoal),
+    CloudButtonVariant.viewer => (Colors.white, silver, charcoal),
+  };
+  return ButtonStyle(
+    animationDuration: reduceMotion
+        ? Duration.zero
+        : const Duration(milliseconds: 120),
+    minimumSize: const WidgetStatePropertyAll(Size(48, 48)),
+    padding: const WidgetStatePropertyAll(
+      EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+    ),
+    shape: WidgetStatePropertyAll(
+      RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+    ),
+    overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+    elevation: const WidgetStatePropertyAll(0),
+    backgroundColor: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.disabled)) {
+        return variant == CloudButtonVariant.text ? Colors.transparent : silver;
+      }
+      if (states.contains(WidgetState.pressed)) return Colors.white;
+      if (states.contains(WidgetState.hovered)) return hover;
+      return background;
+    }),
+    foregroundColor: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.disabled)) return graphite;
+      if (states.contains(WidgetState.pressed)) return charcoal;
+      return foreground;
+    }),
+    side: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.pressed)) {
+        return BorderSide(
+          color: variant == CloudButtonVariant.viewer ? graphite : charcoal,
+          width: 2,
+        );
+      }
+      return BorderSide.none;
+    }),
+  );
+}
+
+class CloudSurfaces extends ThemeExtension<CloudSurfaces> {
+  const CloudSurfaces({
+    this.selected = mist,
+    this.viewer = charcoal,
+    this.viewerStage = graphite,
+    this.viewerSecondary = silver,
+  });
+
+  final Color selected;
+  final Color viewer;
+  final Color viewerStage;
+  final Color viewerSecondary;
+
+  static CloudSurfaces of(BuildContext context) =>
+      Theme.of(context).extension<CloudSurfaces>() ?? const CloudSurfaces();
+
+  @override
+  CloudSurfaces copyWith({
+    Color? selected,
+    Color? viewer,
+    Color? viewerStage,
+    Color? viewerSecondary,
+  }) => CloudSurfaces(
+    selected: selected ?? this.selected,
+    viewer: viewer ?? this.viewer,
+    viewerStage: viewerStage ?? this.viewerStage,
+    viewerSecondary: viewerSecondary ?? this.viewerSecondary,
+  );
+
+  @override
+  CloudSurfaces lerp(CloudSurfaces? other, double t) {
+    if (other == null) return this;
+    return CloudSurfaces(
+      selected: Color.lerp(selected, other.selected, t)!,
+      viewer: Color.lerp(viewer, other.viewer, t)!,
+      viewerStage: Color.lerp(viewerStage, other.viewerStage, t)!,
+      viewerSecondary: Color.lerp(viewerSecondary, other.viewerSecondary, t)!,
+    );
+  }
+}
+
+ThemeData aeduxTheme() {
+  const colors = ColorScheme.light(
+    primary: charcoal,
+    onPrimary: Colors.white,
+    secondary: graphite,
+    onSecondary: Colors.white,
+    secondaryContainer: mist,
+    onSecondaryContainer: charcoal,
+    surface: Colors.white,
+    onSurface: charcoal,
+    onSurfaceVariant: graphite,
+    outline: slate,
+    outlineVariant: silver,
+    surfaceTint: Colors.transparent,
+    inverseSurface: charcoal,
+    onInverseSurface: Colors.white,
+    inversePrimary: silver,
+  );
+  final theme = ThemeData(
+    colorScheme: colors,
+    scaffoldBackgroundColor: cloudWhite,
+    visualDensity: VisualDensity.standard,
+    extensions: const [CloudSurfaces()],
+  );
+  return theme.copyWith(
+    textTheme: theme.textTheme
+        .apply(displayColor: colors.onSurface, bodyColor: colors.onSurface)
+        .merge(
+          const TextTheme(
+            headlineLarge: TextStyle(fontSize: 36, height: 44 / 36),
+            headlineMedium: TextStyle(fontSize: 28, height: 36 / 28),
+            titleLarge: TextStyle(
+              fontSize: 20,
+              height: 28 / 20,
+              fontWeight: FontWeight.w500,
+            ),
+            titleMedium: TextStyle(
+              fontSize: 16,
+              height: 24 / 16,
+              fontWeight: FontWeight.w500,
+            ),
+            bodyLarge: TextStyle(fontSize: 16, height: 24 / 16),
+            bodyMedium: TextStyle(fontSize: 16, height: 24 / 16),
+            bodySmall: TextStyle(
+              fontSize: 13,
+              height: 18 / 13,
+              color: graphite,
+            ),
+            labelLarge: TextStyle(
+              fontSize: 14,
+              height: 20 / 14,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+    appBarTheme: const AppBarThemeData(
+      backgroundColor: cloudWhite,
+      foregroundColor: charcoal,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      centerTitle: false,
+    ),
+    dialogTheme: DialogThemeData(
+      backgroundColor: colors.surface,
+      elevation: 0,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      titleTextStyle: const TextStyle(
+        color: charcoal,
+        fontSize: 28,
+        height: 36 / 28,
+      ),
+    ),
+    dividerTheme: const DividerThemeData(color: silver, space: 1),
+    inputDecorationTheme: InputDecorationThemeData(
+      filled: true,
+      errorMaxLines: 6,
+      fillColor: colors.surface,
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(8),
+        borderSide: const BorderSide(color: slate),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(8),
+        borderSide: const BorderSide(color: slate),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(8),
+        borderSide: const BorderSide(color: charcoal, width: 2),
+      ),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(8),
+        borderSide: const BorderSide(color: charcoal, width: 2),
+      ),
+    ),
+  );
+}

@@ -44,6 +44,7 @@ class HostService extends ChangeNotifier {
   DateTime? _codeExpiry;
   int _attempts = 0;
   String? error;
+  String? pairedDeviceError;
   HttpServer? _server;
   RawDatagramSocket? _discovery;
   Timer? _timer;
@@ -95,7 +96,7 @@ class HostService extends ChangeNotifier {
         error = 'Discovery is unavailable. Pair using the QR or manual code.';
       }
     } catch (_) {
-      error = 'Could not start the local host. Check Wi-Fi and reopen Aevro.';
+      error = 'Could not start the local host. Check Wi-Fi and reopen Aedux.';
     }
     _notify();
   }
@@ -114,8 +115,14 @@ class HostService extends ChangeNotifier {
       }
       canExtend = await capture.canExtend();
       addresses = await LocalDiscovery.addresses();
-    } catch (_) {
+    } on LinkException catch (failure) {
+      error = failure.message;
+    } catch (failure, stack) {
       error = 'Could not refresh the desktop displays.';
+      if (kDebugMode) {
+        debugPrint('Display refresh failed (${failure.runtimeType}).');
+        debugPrintStack(stackTrace: stack);
+      }
     }
     _notify();
   }
@@ -196,10 +203,10 @@ class HostService extends ChangeNotifier {
     try {
       await _saveDevices();
       if (_session?.owner == hash) await endSession();
-      error = null;
+      pairedDeviceError = null;
     } catch (_) {
       if (name != null) paired[hash] = name;
-      error = 'Could not remove this phone.';
+      pairedDeviceError = 'Could not remove this phone.';
     }
     _notify();
   }
@@ -257,7 +264,11 @@ class HostService extends ChangeNotifier {
     } on LinkException catch (failure) {
       response.statusCode = failure.status;
       response.write(jsonEncode({'message': failure.message}));
-    } catch (failure) {
+    } catch (failure, stack) {
+      if (kDebugMode) {
+        debugPrint('Local request failed (${failure.runtimeType}).');
+        debugPrintStack(stackTrace: stack);
+      }
       response.statusCode = HttpStatus.internalServerError;
       response.write(
         jsonEncode({'message': 'The computer could not complete the request.'}),

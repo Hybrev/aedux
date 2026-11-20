@@ -10,7 +10,7 @@ static const unsigned int kExtendHeight = 1080;
 
 // Resolve these private interfaces at runtime so a macOS update can disable
 // Extend cleanly without preventing Mirror from starting.
-@protocol AevroDisplayDescriptor
+@protocol AeduxDisplayDescriptor
 @property(nonatomic) unsigned int vendorID;
 @property(nonatomic) unsigned int productID;
 @property(nonatomic) unsigned int serialNum;
@@ -25,26 +25,28 @@ static const unsigned int kExtendHeight = 1080;
 @property(nonatomic, strong) dispatch_queue_t queue;
 @end
 
-@protocol AevroDisplayMode
+@protocol AeduxDisplayMode
 - (instancetype)initWithWidth:(unsigned int)width
                        height:(unsigned int)height
                   refreshRate:(double)refreshRate;
 @end
 
-@protocol AevroDisplaySettings
+@protocol AeduxDisplaySettings
 @property(nonatomic, copy) NSArray *modes;
 @property(nonatomic) unsigned int hiDPI;
 @end
 
-@protocol AevroVirtualDisplay
+@protocol AeduxVirtualDisplay
 - (instancetype)initWithDescriptor:(id)descriptor;
 - (BOOL)applySettings:(id)settings;
 @property(nonatomic, readonly) CGDirectDisplayID displayID;
 @end
 
 @interface DisplayBridge ()
-@property(nonatomic, strong) id<AevroVirtualDisplay> display;
+@property(nonatomic, strong) id<AeduxVirtualDisplay> display;
 @property(nonatomic, strong) MacScreenCapture *capture;
+- (void)requestScreenAccess:(FlutterResult)result;
+- (FlutterError *)screenAccessError:(NSError *)error API_AVAILABLE(macos(13.0));
 @end
 
 @implementation DisplayBridge
@@ -53,7 +55,7 @@ static const unsigned int kExtendHeight = 1080;
   DisplayBridge *bridge = [[DisplayBridge alloc] init];
   bridge.capture = [[MacScreenCapture alloc] init];
   FlutterMethodChannel *channel = [FlutterMethodChannel
-      methodChannelWithName:@"aevro/display"
+      methodChannelWithName:@"aedux/display"
             binaryMessenger:messenger];
   [channel setMethodCallHandler:^(FlutterMethodCall *call, FlutterResult result) {
     [bridge handle:call result:result];
@@ -69,9 +71,9 @@ static const unsigned int kExtendHeight = 1080;
 
 - (void)handle:(FlutterMethodCall *)call result:(FlutterResult)result {
   if ([call.method isEqualToString:@"canExtend"]) {
-    result(@([self canExtend]));
+    result([self canExtend] ? @YES : @NO);
   } else if ([call.method isEqualToString:@"requestScreenAccess"]) {
-    result(@(CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()));
+    [self requestScreenAccess:result];
   } else if ([call.method isEqualToString:@"screens"]) {
     NSMutableArray *screens = [NSMutableArray array];
     for (NSScreen *screen in NSScreen.screens) {
@@ -105,16 +107,19 @@ static const unsigned int kExtendHeight = 1080;
       NSString *sourceID = call.arguments;
       [SCShareableContent getShareableContentWithCompletionHandler:^(
           SCShareableContent *content, NSError *error) {
-        BOOL found = NO;
-        if (error == nil) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (error != nil) {
+            result([self screenAccessError:error]);
+            return;
+          }
           for (SCDisplay *screen in content.displays) {
             if ([[NSString stringWithFormat:@"%u", screen.displayID] isEqualToString:sourceID]) {
-              found = YES;
-              break;
+              result(@YES);
+              return;
             }
           }
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{ result(@(found)); });
+          result(@NO);
+        });
       }];
     } else {
       result(@NO);
@@ -122,6 +127,39 @@ static const unsigned int kExtendHeight = 1080;
   } else {
     result(FlutterMethodNotImplemented);
   }
+}
+
+- (void)requestScreenAccess:(FlutterResult)result {
+  if (CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()) {
+    result(@YES);
+    return;
+  }
+  if (@available(macOS 13.0, *)) {
+    [SCShareableContent getShareableContentWithCompletionHandler:^(
+        SCShareableContent *content, NSError *error) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (error != nil) {
+          result([self screenAccessError:error]);
+        } else {
+          result(content != nil ? @YES : @NO);
+        }
+      });
+    }];
+  } else {
+    result(@NO);
+  }
+}
+
+- (FlutterError *)screenAccessError:(NSError *)error API_AVAILABLE(macos(13.0)) {
+  BOOL denied = [error.domain isEqualToString:SCStreamErrorDomain] &&
+      error.code == SCStreamErrorUserDeclined;
+  NSString *message = denied
+      ? @"ScreenCaptureKit was denied access. Enable Aedux in Screen & System Audio Recording, then quit and reopen the Mac host."
+      : @"ScreenCaptureKit could not list the Mac displays.";
+  return [FlutterError errorWithCode:denied ? @"screen_access_denied" : @"screen_access_failed"
+                             message:[NSString stringWithFormat:@"%@ (%@ %ld)",
+                                     message, error.domain, (long)error.code]
+                             details:nil];
 }
 
 - (void)create:(FlutterResult)result {
@@ -134,12 +172,12 @@ static const unsigned int kExtendHeight = 1080;
 
   @try {
 
-    id<AevroDisplayDescriptor> descriptor = [[NSClassFromString(@"CGVirtualDisplayDescriptor") alloc] init];
+    id<AeduxDisplayDescriptor> descriptor = [[NSClassFromString(@"CGVirtualDisplayDescriptor") alloc] init];
     descriptor.vendorID = 0x4145;
     descriptor.productID = 1;
     // Stable identity helps macOS restore the display arrangement across sessions.
     descriptor.serialNum = 1;
-    descriptor.name = @"Aevro";
+    descriptor.name = @"Aedux";
     descriptor.sizeInMillimeters = CGSizeMake(250, 141);
     // Use a 2× backing mode so WindowServer chooses a 1920×1080 workspace
     // without a display configuration transaction that can retain the monitor.
@@ -151,11 +189,11 @@ static const unsigned int kExtendHeight = 1080;
     descriptor.bluePrimary = CGPointMake(0.15, 0.06);
     descriptor.whitePoint = CGPointMake(0.3127, 0.3290);
 
-    id<AevroVirtualDisplay> display = [(id<AevroVirtualDisplay>)[NSClassFromString(@"CGVirtualDisplay") alloc]
+    id<AeduxVirtualDisplay> display = [(id<AeduxVirtualDisplay>)[NSClassFromString(@"CGVirtualDisplay") alloc]
         initWithDescriptor:descriptor];
-    id<AevroDisplayMode> mode = [(id<AevroDisplayMode>)[NSClassFromString(@"CGVirtualDisplayMode") alloc]
+    id<AeduxDisplayMode> mode = [(id<AeduxDisplayMode>)[NSClassFromString(@"CGVirtualDisplayMode") alloc]
         initWithWidth:kExtendWidth height:kExtendHeight refreshRate:60];
-    id<AevroDisplaySettings> settings = [[NSClassFromString(@"CGVirtualDisplaySettings") alloc] init];
+    id<AeduxDisplaySettings> settings = [[NSClassFromString(@"CGVirtualDisplaySettings") alloc] init];
     if (display != nil && mode != nil && settings != nil) {
       settings.hiDPI = 1;
       settings.modes = @[mode];
@@ -166,7 +204,7 @@ static const unsigned int kExtendHeight = 1080;
       }
     }
   } @catch (NSException *exception) {
-    NSLog(@"Aevro virtual display failed: %@", exception.name);
+    NSLog(@"Aedux virtual display failed: %@", exception.name);
   }
 
   result([FlutterError errorWithCode:@"display_create_failed"

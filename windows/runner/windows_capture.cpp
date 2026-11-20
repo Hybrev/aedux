@@ -57,7 +57,7 @@ class Peer : public RTCPeerConnectionObserver {
     const auto fail = [state](const char*) { state->Set(""); };
     peer_->SetRemoteDescription(offer.c_str(), "offer", [peer, track, state] {
       vector<string> streams;
-      streams.push_back("aevro-desktop");
+      streams.push_back("aedux-desktop");
       if (!peer->AddTrack(track, streams)) {
         state->Set("");
         return;
@@ -216,9 +216,9 @@ class WindowsCapture::Impl {
     if (!factory || !factory->Initialize()) {
       throw std::runtime_error("Could not initialize WebRTC");
     }
-    const auto source = factory->CreateCustomVideoSource("aevro-wgc", RTCMediaConstraints::Create());
+    const auto source = factory->CreateCustomVideoSource("aedux-wgc", RTCMediaConstraints::Create());
     if (!source) throw std::runtime_error("Could not create a native WebRTC video source");
-    track = factory->CreateVideoTrack(source, "aevro-desktop-video");
+    track = factory->CreateVideoTrack(source, "aedux-desktop-video");
     if (!track) throw std::runtime_error("Could not create a desktop video track");
     frames_ = std::make_shared<FrameSource>(source);
 

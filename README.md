@@ -1,4 +1,4 @@
-# Aevro
+# Aedux
 
 Use an Android phone as a display for a Windows or macOS computer over local Wi-Fi. Mirror shares an existing display. Extend attaches a second display to the host desktop.
 
@@ -6,7 +6,7 @@ Use an Android phone as a display for a Windows or macOS computer over local Wi-
 
 - Android receiver: `flutter build apk --debug`.
 - macOS host: `flutter build macos`. macOS 13 or later with Screen Recording permission is required for ScreenCaptureKit. Extend uses the private `CGVirtualDisplay` interface, so test each proposed macOS version and hardware configuration before listing it as supported.
-- Windows host: `flutter build windows`. Mirror uses Windows Graphics Capture. Extend requires the Aevro IddCx driver on Windows 11. Build `windows/virtual_display_driver/IddSampleDriver.vcxproj` with the Windows Driver Kit using the matching architecture. For distribution, submit the driver package for Microsoft signing. Run `install_aevro_display.exe path\to\IddSampleDriver.inf` from an elevated prompt with the signed package, and restart if the installer returns exit code 3010. The host app runs as a normal user. Its driver handle owns the virtual monitor.
+- Windows host: `flutter build windows`. Mirror uses Windows Graphics Capture. Extend requires the Aedux IddCx driver on Windows 11. Build `windows/virtual_display_driver/IddSampleDriver.vcxproj` with the Windows Driver Kit using the matching architecture. For distribution, submit the driver package for Microsoft signing. Run `install_aedux_display.exe path\to\IddSampleDriver.inf` from an elevated prompt with the signed package, and restart if the installer returns exit code 3010. The host app runs as a normal user. Its driver handle owns the virtual monitor.
 - Run `flutter analyze` and `flutter test`. The pairing and session tests use loopback networking.
 
 Open the host and select **Show pairing code**. Use **Scan pairing code** or enter the address and full code on Android. Approve the phone on the host, then choose **Mirror** or **Extend** on Android. Discovery uses UDP 42618 and pairing/signaling uses HTTPS on TCP 42617. The Wi-Fi network also needs to allow peer-to-peer WebRTC traffic. If discovery fails, use the QR or manual connection. Extend uses a fixed 1920 × 1080 workspace throughout the session. The Mac virtual monitor uses a 2× HiDPI backing display and captures it at 1920 × 1080.

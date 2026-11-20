@@ -57,9 +57,9 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
-add_executable(install_aevro_display "virtual_display_driver/install_driver.cpp")
-apply_standard_settings(install_aevro_display)
-target_link_libraries(install_aevro_display PRIVATE "newdev.lib" "setupapi.lib")
+add_executable(install_aedux_display "virtual_display_driver/install_driver.cpp")
+apply_standard_settings(install_aedux_display)
+target_link_libraries(install_aedux_display PRIVATE "newdev.lib" "setupapi.lib")
 
 
 
@@ -77,7 +77,7 @@ endif()
 set(INSTALL_BUNDLE_DATA_DIR "${CMAKE_INSTALL_PREFIX}/data")
 set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
 
-install(TARGETS ${BINARY_NAME} install_aevro_display RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
+install(TARGETS ${BINARY_NAME} install_aedux_display RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
 
 install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
