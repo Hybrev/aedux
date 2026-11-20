@@ -1,0 +1,241 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+
+import '../session/local_link.dart';
+import '../session/peer.dart';
+
+const _channel = MethodChannel('aevro/display');
+
+class DesktopScreen {
+  const DesktopScreen(this.id, this.name);
+  final String id;
+  final String name;
+}
+
+class DesktopCapture {
+  Future<bool> canExtend() async {
+    try {
+      return await _channel.invokeMethod<bool>('canExtend') ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  Future<bool> requestScreenAccess() async {
+    if (!Platform.isMacOS) return true;
+    return await _channel.invokeMethod<bool>('requestScreenAccess') ?? false;
+  }
+
+  Future<List<DesktopScreen>> screens() async {
+    final entries =
+        await _channel.invokeListMethod<Map<Object?, Object?>>('screens') ?? [];
+    return [
+      for (final screen in entries)
+        DesktopScreen(screen['id'] as String, screen['name'] as String),
+    ];
+  }
+
+  Future<CapturedDesktop> start(DisplayMode mode, String? mirrorSource) async {
+    if (!await requestScreenAccess()) {
+      throw const LinkException(
+        'Allow screen recording on the Mac in Privacy & Security, then reconnect.',
+        403,
+      );
+    }
+
+    final extend = mode == DisplayMode.extend;
+    var created = false;
+    try {
+      final String sourceId;
+      if (extend) {
+        final nativeId = await _channel.invokeMethod<String>('create');
+        created = nativeId != null;
+        if (nativeId == null) {
+          throw const LinkException(
+            'No virtual display was created. Try Mirror.',
+            409,
+          );
+        }
+        sourceId = await _waitForVirtualDisplay(nativeId);
+      } else {
+        final available = await screens();
+        if (available.isEmpty) {
+          throw const LinkException('No desktop display is available.', 409);
+        }
+        sourceId = mirrorSource ?? available.first.id;
+        if (!available.any((screen) => screen.id == sourceId)) {
+          throw const LinkException(
+            'The selected monitor was disconnected.',
+            409,
+          );
+        }
+      }
+
+      final remove = extend ? _remove : null;
+      if (Platform.isWindows) {
+        await _channel.invokeMethod<void>('startCapture', sourceId);
+        return _WindowsDesktop(remove);
+      }
+
+      if (await _channel.invokeMethod<bool>('screenAvailable', sourceId) !=
+          true) {
+        throw const LinkException(
+          'The selected display is not ready to share.',
+          409,
+        );
+      }
+      final stream = await createLocalMediaStream('aevro-desktop');
+      try {
+        await _channel.invokeMethod<void>('startCapture', {
+          'display': sourceId,
+          'stream': stream.id,
+        });
+        // The native adapter adds the track to this existing stream.
+        // ignore: deprecated_member_use
+        await stream.getMediaTracks();
+        if (stream.getVideoTracks().length != 1) {
+          throw const LinkException(
+            'Could not capture the selected display.',
+            409,
+          );
+        }
+      } catch (_) {
+        try {
+          await _channel.invokeMethod<void>('stopCapture');
+        } finally {
+          await stream.dispose();
+        }
+        rethrow;
+      }
+      return _MacDesktop(stream, remove);
+    } on PlatformException catch (failure) {
+      if (created) await _remove();
+      throw LinkException(
+        failure.message ?? 'Could not capture the selected display.',
+        409,
+      );
+    } catch (_) {
+      if (created) await _remove();
+      rethrow;
+    }
+  }
+
+  Future<String> _waitForVirtualDisplay(String nativeId) async {
+    for (var attempt = 0; attempt < 24; attempt++) {
+      if (Platform.isWindows) {
+        final source = await _channel.invokeMethod<String>('virtualScreen');
+        if (source != null) return source;
+      } else {
+        final available = await screens();
+        if (available.any((source) => source.id == nativeId) &&
+            await _channel.invokeMethod<bool>('screenAvailable', nativeId) ==
+                true) {
+          return nativeId;
+        }
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    throw const LinkException(
+      'The virtual monitor could not be captured. Try Mirror.',
+      409,
+    );
+  }
+
+  Future<void> _remove() => _channel.invokeMethod<void>('remove');
+}
+
+abstract interface class CapturedDesktop {
+  Future<HostPeer> connect(String offer);
+  Future<void> close();
+}
+
+class HostPeer {
+  HostPeer(this.answer, this.close);
+  final String answer;
+  final Future<void> Function() close;
+}
+
+class _WindowsDesktop implements CapturedDesktop {
+  _WindowsDesktop(this.removeDisplay);
+
+  final Future<void> Function()? removeDisplay;
+
+  @override
+  Future<HostPeer> connect(String offer) async {
+    final id = await _channel.invokeMethod<int>('answer', offer);
+    if (id == null) {
+      throw const LinkException(
+        'Windows could not create the video session.',
+        409,
+      );
+    }
+    Future<void> close() => _channel.invokeMethod<void>('closePeer', id);
+    try {
+      for (var attempt = 0; attempt < 60; attempt++) {
+        final answer = await _channel.invokeMethod<String>('pollAnswer', id);
+        if (answer != null) {
+          if (answer.contains('a=candidate:')) return HostPeer(answer, close);
+          throw const LinkException(
+            'Windows could not negotiate the video stream.',
+            409,
+          );
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      throw const LinkException('The local video connection timed out.', 503);
+    } catch (_) {
+      await close();
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    try {
+      await _channel.invokeMethod<void>('stopCapture');
+    } finally {
+      await removeDisplay?.call();
+    }
+  }
+}
+
+class _MacDesktop implements CapturedDesktop {
+  _MacDesktop(this.stream, this.removeDisplay);
+
+  final MediaStream stream;
+  final Future<void> Function()? removeDisplay;
+
+  @override
+  Future<HostPeer> connect(String offer) async {
+    final peer = await createLocalPeer();
+    try {
+      await peer.setRemoteDescription(RTCSessionDescription(offer, 'offer'));
+      await peer.addTrack(stream.getVideoTracks().single, stream);
+      final answer = await localDescription(peer, await peer.createAnswer());
+      return HostPeer(answer, () => closePeer(peer));
+    } catch (_) {
+      await closePeer(peer);
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    try {
+      await _channel.invokeMethod<void>('stopCapture');
+      for (final track in stream.getTracks()) {
+        await track.stop();
+      }
+    } finally {
+      try {
+        await stream.dispose();
+      } finally {
+        await removeDisplay?.call();
+      }
+    }
+  }
+}
