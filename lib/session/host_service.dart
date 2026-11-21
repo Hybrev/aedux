@@ -41,7 +41,7 @@ class HostService extends ChangeNotifier {
   );
   late final _requests = HostRequests(
     _pairing,
-    _expire,
+    () => _expire(pruneCompleted: false),
     _capabilities,
     (path, data, owner, device, transport) => _sessions.dispatch(
       path,
@@ -254,9 +254,17 @@ class HostService extends ChangeNotifier {
         priorSelection != usb.selectedId ||
         priorError != usb.error ||
         priorAdapters.length != adapters.length ||
-        adapters.any((item) => !priorAdapters.any(item.matches))) {
+        _adaptersChanged(priorAdapters, adapters)) {
       _notify();
     }
+  }
+
+  bool _adaptersChanged(List<UsbAdapter> previous, List<UsbAdapter> current) {
+    final byId = {for (final adapter in previous) adapter.id: adapter};
+    return current.any((adapter) {
+      final old = byId[adapter.id];
+      return old == null || !adapter.matches(old);
+    });
   }
 
   Future<void> newCode({LinkTransport transport = LinkTransport.lan}) async {
@@ -298,9 +306,9 @@ class HostService extends ChangeNotifier {
 
   Future<void> endSession() => _sessions.endSession();
 
-  void _expire() {
+  void _expire({bool pruneCompleted = true}) {
     final now = DateTime.now();
-    _pairing.expire(now);
+    _pairing.expire(now, pruneCompleted: pruneCompleted);
     _sessions.expire(now);
   }
 

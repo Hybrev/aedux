@@ -5,6 +5,7 @@ import 'package:aedux/platform/desktop_capture.dart';
 import 'package:aedux/session/host_service.dart';
 import 'package:aedux/session/local_link.dart';
 import 'package:aedux/session/receiver_controller.dart';
+import 'package:aedux/session/receiver_saved_hosts.dart';
 import 'package:aedux/ui/host_page.dart';
 import 'package:aedux/ui/receiver_page.dart';
 import 'package:aedux/ui/shared.dart';
@@ -172,14 +173,16 @@ void main() {
     tester.view.physicalSize = const Size(760, 760);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final controller = ReceiverController(LocalStore(Directory.systemTemp));
+    final store = LocalStore(Directory.systemTemp);
+    final hosts = ReceiverSavedHosts(store);
+    final controller = ReceiverController(store, hosts: hosts);
     addTearDown(controller.dispose);
     final computer = PairedHost(
       HostAddress('192.0.2.1', List.filled(64, 'a').join()),
       'Workstation',
       'test-token',
     );
-    controller.known[computer.host.pin] = computer;
+    hosts.remember(computer);
     controller.selected = computer;
 
     await tester.pumpWidget(

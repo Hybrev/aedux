@@ -11,16 +11,18 @@ export 'paired_host.dart' show PairedHost;
 export 'receiver_session.dart' show ReceiverState;
 
 class ReceiverController extends ChangeNotifier {
-  ReceiverController(this.store);
+  ReceiverController(this.store, {ReceiverSavedHosts? hosts})
+    : _hosts = hosts ?? ReceiverSavedHosts(store);
 
   final LocalStore store;
-  late final _hosts = ReceiverSavedHosts(store);
+  final ReceiverSavedHosts _hosts;
   final _pairing = ReceiverPairing();
   late final _session = ReceiverSession(() => selected, () => mode)
     ..addListener(_notify);
 
   Map<String, PairedHost> get known => _hosts.known;
-  List<DiscoveredHost> get nearby => _hosts.nearby;
+  List<DiscoveredHost> get unpairedNearby => _hosts.unpairedNearby;
+  DiscoveredHost? discovered(String pin) => _hosts.discovered(pin);
   PairedHost? selected;
   bool searching = false;
   bool pairing = false;
@@ -59,8 +61,10 @@ class ReceiverController extends ChangeNotifier {
     searching = true;
     _notify();
     try {
-      final changed = await _hosts.discover((saved, updated) {
-        if (!_closed && !viewing && selected == saved) selected = updated;
+      final found = await LocalDiscovery.scan();
+      if (_closed) return;
+      final changed = _hosts.updateDiscovery(found, (saved, updated) {
+        if (!viewing && selected == saved) selected = updated;
       });
       if (changed) await _hosts.save();
     } catch (_) {
@@ -102,7 +106,7 @@ class ReceiverController extends ChangeNotifier {
       return;
     }
     final updated = host.withAddress(endpoint, prefer: true);
-    known[updated.host.pin] = updated;
+    _hosts.remember(updated);
     await select(updated);
     try {
       await _hosts.save();
@@ -142,7 +146,7 @@ class ReceiverController extends ChangeNotifier {
       return;
     }
     final updated = host.withAddress(endpoint);
-    known[updated.host.pin] = updated;
+    _hosts.remember(updated);
     selected = updated;
     _notify();
     try {
@@ -181,7 +185,7 @@ class ReceiverController extends ChangeNotifier {
         approved.token,
         alternate: alternate,
       );
-      known[pin] = host;
+      _hosts.remember(host);
       await _hosts.save();
       if (!_closed && generation == _pairGeneration) await select(host);
     } catch (failure) {
@@ -207,7 +211,7 @@ class ReceiverController extends ChangeNotifier {
   }
 
   Future<void> forget(PairedHost host) async {
-    known.remove(host.host.pin);
+    _hosts.remove(host.host.pin);
     if (selected?.host.pin == host.host.pin) {
       _selectionGeneration++;
       selected = null;
@@ -217,7 +221,7 @@ class ReceiverController extends ChangeNotifier {
     try {
       await _hosts.save();
     } catch (_) {
-      known[host.host.pin] = host;
+      _hosts.remember(host);
       message = 'Could not remove this computer.';
     }
     _notify();

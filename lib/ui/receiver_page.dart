@@ -35,7 +35,7 @@ class _ReceiverPageState extends State<ReceiverPage> {
     _pairComputer =
         nearby?.name ??
         receiver.known[pin]?.name ??
-        receiver.nearby.where((host) => host.host.pin == pin).firstOrNull?.name;
+        receiver.discovered(pin)?.name;
     await receiver.pair(details.invite, details.phoneName);
   }
 
@@ -119,9 +119,7 @@ class _ReceiverPageState extends State<ReceiverPage> {
       }
 
       final selected = receiver.selected;
-      final nearby = receiver.nearby
-          .where((host) => !receiver.known.containsKey(host.host.pin))
-          .toList();
+      final nearby = receiver.unpairedNearby;
       final scan = CloudButton(
         variant: CloudButtonVariant.secondary,
         onPressed: _scan,

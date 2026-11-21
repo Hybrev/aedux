@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'local_link.dart';
 
 const _pairWindow = Duration(minutes: 3);
@@ -10,6 +12,39 @@ class PairRequest {
   final id = randomToken();
   String? token;
   bool denied = false;
+}
+
+class CompletedPairings {
+  final _requests = <String, PairRequest>{};
+  final _deadlines = SplayTreeMap<DateTime, List<String>>(
+    (first, second) => first.compareTo(second),
+  );
+
+  void add(PairRequest request) {
+    _requests[request.id] = request;
+    _deadlines.putIfAbsent(request.expires, () => []).add(request.id);
+  }
+
+  PairRequest? find(String id, DateTime now) {
+    final request = _requests[id];
+    return request == null || request.expires.isBefore(now) ? null : request;
+  }
+
+  int expire(DateTime now) {
+    var removed = 0;
+    for (
+      var deadline = _deadlines.firstKey();
+      deadline != null && deadline.isBefore(now);
+      deadline = _deadlines.firstKey()
+    ) {
+      final ids = _deadlines.remove(deadline)!;
+      for (final id in ids) {
+        _requests.remove(id);
+      }
+      removed += ids.length;
+    }
+    return removed;
+  }
 }
 
 class HostPairing {
@@ -28,7 +63,7 @@ class HostPairing {
   final void Function(String) _saveError;
   final paired = <String, String>{};
   PairRequest? pairing;
-  final _completedPairs = <String, PairRequest>{};
+  final _completedPairs = CompletedPairings();
   bool _approving = false;
   String? code;
   DateTime? _codeExpiry;
@@ -89,7 +124,7 @@ class HostPairing {
         }
       }
       if (identical(pairing, request)) {
-        _completedPairs[request.id] = request;
+        _completedPairs.add(request);
         pairing = null;
       }
     } finally {
@@ -105,7 +140,7 @@ class HostPairing {
     return _deviceWrite = next;
   }
 
-  void expire(DateTime now) {
+  void expire(DateTime now, {required bool pruneCompleted}) {
     if (_codeExpiry?.isBefore(now) ?? false) {
       code = null;
       _codeExpiry = null;
@@ -115,7 +150,7 @@ class HostPairing {
       pairing = null;
       _notify();
     }
-    _completedPairs.removeWhere((_, request) => request.expires.isBefore(now));
+    if (pruneCompleted) _completedPairs.expire(now);
   }
 
   Json startRequest(Json data, LinkTransport transport) {
@@ -149,7 +184,9 @@ class HostPairing {
 
   Json requestStatus(Json data, LinkTransport transport) {
     final id = field(data, 'request');
-    final request = _completedPairs[id] ?? (pairing?.id == id ? pairing : null);
+    final request =
+        _completedPairs.find(id, DateTime.now()) ??
+        (pairing?.id == id ? pairing : null);
     if (request == null || request.transport != transport) {
       throw const LinkException('Pairing expired. Generate a new code.', 404);
     }
