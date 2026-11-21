@@ -148,6 +148,7 @@ class ReceiverController extends ChangeNotifier {
     final updated = host.withAddress(endpoint);
     _hosts.remember(updated);
     selected = updated;
+    _session.updateUsbEndpoint(updated);
     _notify();
     try {
       await _hosts.save();

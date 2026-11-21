@@ -145,11 +145,18 @@ class WindowsCapture::Impl {
     if (!factory || !factory->Initialize()) {
       throw std::runtime_error("Could not initialize WebRTC");
     }
-    const auto source = factory->CreateCustomVideoSource("aedux-wgc", RTCMediaConstraints::Create());
-    if (!source) throw std::runtime_error("Could not create a native WebRTC video source");
-    track = factory->CreateVideoTrack(source, "aedux-desktop-video");
-    if (!track) throw std::runtime_error("Could not create a desktop video track");
-    frames_ = std::make_unique<aedux::CaptureFrames>(source, monitor, resolution, frame_rate, diagnostics);
+    try {
+      const auto source = factory->CreateCustomVideoSource("aedux-wgc", RTCMediaConstraints::Create());
+      if (!source) throw std::runtime_error("Could not create a native WebRTC video source");
+      track = factory->CreateVideoTrack(source, "aedux-desktop-video");
+      if (!track) throw std::runtime_error("Could not create a desktop video track");
+      frames_ = std::make_unique<aedux::CaptureFrames>(
+          source, monitor, resolution, frame_rate, diagnostics);
+    } catch (...) {
+      track = nullptr;
+      factory->Terminate();
+      throw;
+    }
   }
 
   ~Impl() {

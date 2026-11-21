@@ -34,6 +34,7 @@ class TestDesktop implements CapturedDesktop {
   int closedDisplays = 0;
   final resolutions = <StreamResolution>[];
   Future<void> Function()? applyResolution;
+  Future<void> Function()? negotiate;
   RelayCredentials? lastRelay;
 
   @override
@@ -46,6 +47,7 @@ class TestDesktop implements CapturedDesktop {
   Future<HostPeer> connect(String offer, {RelayCredentials? relay}) async {
     lastRelay = relay;
     openedPeers++;
+    await negotiate?.call();
     final answer = relay == null ? 'answer-$openedPeers' : offer;
     return HostPeer(answer, () async {
       closedPeers++;
@@ -107,6 +109,90 @@ class TestUsbTether extends UsbTether {
 }
 
 void main() {
+  for (final revoke in [false, true]) {
+    test(
+      revoke
+          ? 'Revocation during reconnect closes the active display and late peer'
+          : 'Disconnect cancels a first offer whose native answer arrives late',
+      () async {
+        final directory = await Directory.systemTemp.createTemp(
+          'aedux-race-test-',
+        );
+        final store = LocalStore(directory);
+        addTearDown(() => directory.delete(recursive: true));
+        final identity = await HostIdentity.load(store);
+        const token = 'paired-test-token';
+        final owner = tokenDigest(token);
+        await store.write('devices', {
+          owner: 'Phone',
+          tokenDigest('other-phone-token'): 'Other phone',
+        });
+        final capture = TestCapture();
+        final host = HostService(store, identity, capture, 'Host');
+        await host.start(loopbackOnly: true);
+        addTearDown(host.shutdown);
+        final client = LocalClient(
+          HostAddress('127.0.0.1', identity.pin),
+          port: host.localPort,
+        );
+        addTearDown(client.close);
+        Future<Json> start({bool resume = false}) =>
+            client.post('/session/start', {
+              'session': 'screen-session',
+              'mode': 'extend',
+              'offer': 'test-offer',
+              'resume': resume,
+            }, token: token);
+
+        if (revoke) await start();
+        final negotiation = Completer<void>();
+        final answer = Completer<void>();
+        capture.desktop.negotiate = () {
+          negotiation.complete();
+          return answer.future;
+        };
+        final starting = start(resume: revoke);
+        final rejected = expectLater(
+          starting,
+          throwsA(
+            isA<LinkException>().having((error) => error.status, 'status', 410),
+          ),
+        );
+        try {
+          await negotiation.future;
+          await expectLater(
+            client.post('/session/end', {
+              'session': 'screen-session',
+            }, token: 'other-phone-token'),
+            throwsA(
+              isA<LinkException>().having(
+                (error) => error.status,
+                'status',
+                410,
+              ),
+            ),
+          );
+          if (revoke) {
+            await host.forget(owner);
+            expect((await store.read('devices')).containsKey(owner), isFalse);
+          } else {
+            await client.post('/session/end', {
+              'session': 'screen-session',
+            }, token: token);
+          }
+        } finally {
+          answer.complete();
+        }
+        await rejected;
+        expect(host.connectedDevice, isNull);
+        expect(host.busy, isFalse);
+        expect(capture.starts, 1);
+        expect(capture.desktop.closedDisplays, 1);
+        expect(capture.desktop.closedPeers, revoke ? 2 : 1);
+      },
+    );
+  }
+
   test(
     'USB session resumes through a new tether address and rejects LAN fallback',
     () async {

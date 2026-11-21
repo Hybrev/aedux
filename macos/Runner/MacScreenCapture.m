@@ -8,6 +8,8 @@
 
 @interface MacScreenCapture () <SCStreamOutput>
 @property(atomic, strong) SCStream *stream;
+@property(nonatomic) NSUInteger captureGeneration;
+@property(nonatomic) BOOL lookingUpDisplay;
 @property(nonatomic) AeduxFrameSize sourceSize;
 @property(nonatomic, copy) FlutterResult resolutionResult;
 @property(atomic, strong) CaptureDelivery *delivery;
@@ -30,6 +32,12 @@ static FlutterError *ResolutionError(NSString *message) {
   return [FlutterError errorWithCode:@"capture_resolution" message:message details:nil];
 }
 
+static FlutterError *CaptureEnded(void) {
+  return [FlutterError errorWithCode:@"capture_start"
+                             message:@"The capture session ended before video started."
+                             details:nil];
+}
+
 @implementation MacScreenCapture
 
 - (void)startDisplay:(NSString *)displayID
@@ -45,16 +53,23 @@ static FlutterError *ResolutionError(NSString *message) {
   }
   FlutterWebRTCPlugin *plugin = [FlutterWebRTCPlugin sharedSingleton];
   RTCMediaStream *media = plugin.localStreams[streamID];
-  if (self.stream != nil || media == nil) {
+  if (self.stream != nil || self.lookingUpDisplay || media == nil) {
     result([FlutterError errorWithCode:@"capture_busy"
                                message:@"The video stream could not start."
                                details:nil]);
     return;
   }
 
+  NSUInteger generation = ++self.captureGeneration;
+  self.lookingUpDisplay = YES;
   [SCShareableContent getShareableContentWithCompletionHandler:^(
       SCShareableContent *content, NSError *error) {
     dispatch_async(dispatch_get_main_queue(), ^{
+      if (self.captureGeneration != generation) {
+        result(CaptureEnded());
+        return;
+      }
+      self.lookingUpDisplay = NO;
       SCDisplay *selected = nil;
       if (error == nil) {
         for (SCDisplay *screen in content.displays) {
@@ -117,7 +132,7 @@ static FlutterError *ResolutionError(NSString *message) {
 
       self.sourceSize = nativeSize;
       CaptureDelivery *delivery = [[CaptureDelivery alloc]
-          initWithSource:source queue:queue
+          initWithDelegate:source queue:queue
           detachSurfaces:!CGSizeEqualToSize(sourceSize, CGSizeZero)
           diagnostics:diagnostics];
       delivery.configuration = configuration;
@@ -125,9 +140,13 @@ static FlutterError *ResolutionError(NSString *message) {
       self.stream = stream;
       [stream startCaptureWithCompletionHandler:^(NSError *startError) {
         dispatch_async(dispatch_get_main_queue(), ^{
+          if (self.captureGeneration != generation || self.stream != stream) {
+            result(CaptureEnded());
+            return;
+          }
           if (startError != nil) {
             self.stream = nil;
-            delivery.active = NO;
+            [delivery deactivate];
             self.delivery = nil;
             self.source = nil;
             result([FlutterError errorWithCode:@"capture_start"
@@ -180,22 +199,26 @@ static FlutterError *ResolutionError(NSString *message) {
 }
 
 - (void)stop:(FlutterResult)result {
+  self.captureGeneration++;
+  self.lookingUpDisplay = NO;
   SCStream *stream = self.stream;
   if (stream == nil) {
     result(nil);
     return;
   }
 
-  self.delivery.active = NO;
+  [self.delivery deactivate];
   FlutterResult pending = self.resolutionResult;
   self.resolutionResult = nil;
   if (pending != nil) pending(ResolutionError(@"The capture session ended."));
 
   [stream stopCaptureWithCompletionHandler:^(__unused NSError *error) {
     dispatch_async(dispatch_get_main_queue(), ^{
-      self.stream = nil;
-      self.delivery = nil;
-      self.source = nil;
+      if (self.stream == stream) {
+        self.stream = nil;
+        self.delivery = nil;
+        self.source = nil;
+      }
       result(nil);
     });
   }];

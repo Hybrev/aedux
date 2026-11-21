@@ -7,6 +7,44 @@ import 'package:aedux/session/receiver_saved_hosts.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'A saved LAN host keeps its identity and token when USB is added',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('aedux-hosts-');
+      addTearDown(() => directory.delete(recursive: true));
+      final store = LocalStore(directory);
+      final pin = 'a' * 64;
+      await store.write('hosts', {
+        pin: {
+          'address': '192.0.2.1',
+          'pin': pin,
+          'name': 'Host',
+          'token': 'saved-token',
+        },
+      });
+
+      final hosts = ReceiverSavedHosts(store);
+      await hosts.load();
+      final host = hosts.known[pin]!;
+      expect(host.host.transport, LinkTransport.lan);
+      hosts.remember(
+        host.withAddress(
+          HostAddress('192.168.42.1', pin, transport: LinkTransport.usb),
+          prefer: true,
+        ),
+      );
+      await hosts.save();
+
+      final reopened = ReceiverSavedHosts(store);
+      await reopened.load();
+      final saved = reopened.known.values.single;
+      expect(saved.host.pin, pin);
+      expect(saved.token, 'saved-token');
+      expect(saved.host.transport, LinkTransport.usb);
+      expect(saved.addressFor(LinkTransport.lan)?.address, '192.0.2.1');
+    },
+  );
+
   for (final count in [10, 100, 1000]) {
     test('Pairing lookup and expiry with $count live requests', () {
       final now = DateTime.utc(2026);

@@ -23,28 +23,38 @@ class HostSessions {
   final void Function(String) _reportError;
   _UsbReservation? _usbReservation;
   _HostSession? _session;
-  bool _busy = false;
-  bool _closing = false;
+  _SessionAttempt? _attempt;
+  Future<void>? _ending;
   bool _closed = false;
 
   String? get connectedDevice => _session?.name;
   DisplayMode? get activeMode => _session?.mode;
   LinkTransport get activeTransport => _session?.transport ?? LinkTransport.lan;
   CapturedDesktop? get desktop => _session?.desktop;
-  bool get busy => _busy || _closing;
+  bool get busy => _attempt != null || _ending != null;
   bool get ownsResources => _session != null || _usbReservation != null;
 
   Future<void> revoke(String owner) async {
+    if (_attempt case final attempt? when attempt.owner == owner) {
+      attempt.cancelled = true;
+    }
     if (_session?.owner == owner) await endSession();
     if (_usbReservation?.owner == owner) await _discardReservation();
   }
 
-  Future<void> endSession() async {
+  Future<void> endSession() {
+    _attempt?.cancelled = true;
     final session = _session;
-    if (session == null) return;
+    if (session == null) return _ending ?? Future.value();
     _session = null;
-    _closing = true;
+    final ending = _ending = Future<void>.microtask(
+      () => _closeSession(session),
+    );
     _notify();
+    return ending;
+  }
+
+  Future<void> _closeSession(_HostSession session) async {
     try {
       try {
         if (_usbReservation?.owner == session.owner) {
@@ -55,7 +65,7 @@ class HostSessions {
         await session.close();
       }
     } finally {
-      _closing = false;
+      _ending = null;
       _notify();
     }
   }
@@ -93,6 +103,9 @@ class HostSessions {
     String? mirrorSource,
     StreamResolution resolution,
   ) async {
+    if (_closed) {
+      throw const LinkException('The desktop session has ended.', 410);
+    }
     final id = field(data, 'session', maxLength: 64);
     final session = _session;
     final ownsSession =
@@ -112,10 +125,12 @@ class HostSessions {
           (pending.owner != owner || !sameSecret(pending.id, id))) {
         throw const LinkException('Another USB session is connecting.', 409);
       }
-      _busy = true;
+      final attempt = _attempt = _SessionAttempt(id, owner, transport);
       try {
         final lease = await usb.prepare();
-        if (_closed || !_isPaired(owner) || !identical(session, _session)) {
+        if (attempt.cancelled ||
+            !_isPaired(owner) ||
+            !identical(session, _session)) {
           await usb.release(lease);
           throw const LinkException('The desktop session has ended.', 410);
         }
@@ -123,8 +138,7 @@ class HostSessions {
         _usbReservation = reservation;
         return {'relay': lease.receiver.toJson(), 'ticket': reservation.ticket};
       } finally {
-        _busy = false;
-        _notify();
+        _finishAttempt(attempt);
       }
     }
     if (path == '/session/start') {
@@ -177,6 +191,15 @@ class HostSessions {
 
     if (!ownsSession) {
       final reservation = _usbReservation;
+      final attempt = _attempt;
+      if (path == '/session/end' &&
+          attempt != null &&
+          attempt.owner == owner &&
+          attempt.transport == transport &&
+          sameSecret(attempt.id, id)) {
+        attempt.cancelled = true;
+        return {};
+      }
       if (path == '/session/end' &&
           transport == LinkTransport.usb &&
           reservation != null &&
@@ -209,12 +232,20 @@ class HostSessions {
     String? mirrorSource,
     StreamResolution resolution,
   ) async {
-    _busy = true;
+    final attempt = _attempt = _SessionAttempt(id, owner, transport);
     final existing = _session;
     _notify();
     CapturedDesktop? desktop;
     HostPeer? peer;
     var attached = false;
+    void requireCurrent() {
+      if (attempt.cancelled ||
+          !_isPaired(owner) ||
+          !identical(_session, existing)) {
+        throw const LinkException('The desktop session was closed.', 410);
+      }
+    }
+
     try {
       if (mode == DisplayMode.extend &&
           existing == null &&
@@ -224,6 +255,7 @@ class HostSessions {
           409,
         );
       }
+      requireCurrent();
       final source =
           existing?.desktop ??
           (desktop = await capture.start(
@@ -231,7 +263,9 @@ class HostSessions {
             mirrorSource,
             resolution: resolution,
           ));
+      requireCurrent();
       peer = await source.connect(offer, relay: relay?.host);
+      requireCurrent();
       final answer = peer.answer;
       if (relay != null) {
         if (!usb.isCurrent(relay)) {
@@ -241,9 +275,6 @@ class HostSessions {
           );
         }
         requireUsbCandidates(answer, relay.address);
-      }
-      if (_closed || !_isPaired(owner) || !identical(_session, existing)) {
-        throw const LinkException('The desktop session was closed.', 410);
       }
       final oldPeer = existing?.peer;
       _session = _HostSession(
@@ -274,23 +305,43 @@ class HostSessions {
           try {
             if (!attached && relay != null) await usb.release(relay);
           } finally {
-            _busy = false;
-            _notify();
+            _finishAttempt(attempt);
           }
         }
       }
     }
   }
 
+  void _finishAttempt(_SessionAttempt attempt) {
+    _attempt = null;
+    attempt.finished.complete();
+    _notify();
+  }
+
   Future<void> shutdown() async {
     _closed = true;
+    final attempt = _attempt;
     try {
       await endSession();
     } finally {
-      _usbReservation = null;
-      await usb.close();
+      try {
+        await attempt?.finished.future;
+        await _discardReservation();
+      } finally {
+        await usb.close();
+      }
     }
   }
+}
+
+class _SessionAttempt {
+  _SessionAttempt(this.id, this.owner, this.transport);
+
+  final String id;
+  final String owner;
+  final LinkTransport transport;
+  final finished = Completer<void>();
+  bool cancelled = false;
 }
 
 class _UsbReservation {

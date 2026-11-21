@@ -27,6 +27,8 @@ class ReceiverSession extends ChangeNotifier {
   Timer? _heartbeat;
   Timer? _videoWatchdog;
   String? _session;
+  PairedHost? _sessionHost;
+  Completer<void>? _usbVideoReady;
   int _generation = 0;
   bool _heartbeatRunning = false;
   Future<void> _cleanup = Future.value();
@@ -54,6 +56,7 @@ class ReceiverSession extends ChangeNotifier {
       return;
     }
     final id = _session = randomToken();
+    _sessionHost = host;
     try {
       await _negotiate(host, id, generation, resume: false);
       if (generation == _generation) _startHeartbeat();
@@ -151,10 +154,14 @@ class ReceiverSession extends ChangeNotifier {
       replaced = true;
       media = null;
       await next.setRemoteDescription(RTCSessionDescription(answer, 'answer'));
-      _videoWatchdog?.cancel();
       if (_peer == next && generation == _generation) {
+        _videoWatchdog?.cancel();
         if (videoDiagnosticsEnabled) {
-          _videoDiagnostics = VideoDiagnostics(next.getStats, outbound: false);
+          _videoDiagnostics = VideoDiagnostics(
+            next.getStats,
+            outbound: false,
+            usb: relay != null,
+          );
         }
         if (!resume || relay == null) {
           _videoWatchdog = Timer(const Duration(seconds: 12), () {
@@ -187,7 +194,17 @@ class ReceiverSession extends ChangeNotifier {
     _videoWatchdog?.cancel();
     state = ReceiverState.connected;
     message = null;
+    _finishWaitingForUsbVideo();
     _notify();
+  }
+
+  void updateUsbEndpoint(PairedHost host) {
+    final current = _sessionHost;
+    if (current?.host.pin == host.host.pin &&
+        host.host.transport == LinkTransport.usb &&
+        state == ReceiverState.reconnecting) {
+      _sessionHost = host;
+    }
   }
 
   void _startHeartbeat() {
@@ -204,7 +221,7 @@ class ReceiverSession extends ChangeNotifier {
             state != ReceiverState.connecting)) {
       return;
     }
-    final host = selected;
+    final host = _sessionHost;
     final id = _session;
     if (host == null || id == null) return;
     final generation = _generation;
@@ -290,27 +307,26 @@ class ReceiverSession extends ChangeNotifier {
   }
 
   Future<void> _waitForUsbVideo(int generation, DateTime deadline) async {
-    if (state == ReceiverState.connected) return;
-    final ready = Completer<void>();
-    void check() {
-      if (!ready.isCompleted &&
-          (state == ReceiverState.connected || generation != _generation)) {
-        ready.complete();
-      }
-    }
-
+    if (state == ReceiverState.connected || generation != _generation) return;
+    final ready = _usbVideoReady = Completer<void>();
     final remaining = deadline.difference(DateTime.now());
     const attempt = Duration(seconds: 8);
-    addListener(check);
     try {
       await ready.future.timeout(remaining < attempt ? remaining : attempt);
     } finally {
-      removeListener(check);
+      if (identical(_usbVideoReady, ready)) _usbVideoReady = null;
     }
+  }
+
+  void _finishWaitingForUsbVideo() {
+    final ready = _usbVideoReady;
+    _usbVideoReady = null;
+    ready?.complete();
   }
 
   void _fail(String reason) {
     _generation++;
+    _finishWaitingForUsbVideo();
     _heartbeat?.cancel();
     _videoWatchdog?.cancel();
     _stopVideoDiagnostics();
@@ -334,13 +350,15 @@ class ReceiverSession extends ChangeNotifier {
 
   Future<void> _endConnection(ReceiverState nextState) {
     _generation++;
+    _finishWaitingForUsbVideo();
     _heartbeat?.cancel();
     _videoWatchdog?.cancel();
     _stopVideoDiagnostics();
     final id = _session;
-    final host = selected;
+    final host = _sessionHost;
     final peer = _peer;
     _session = null;
+    _sessionHost = null;
     _peer = null;
     media = null;
     state = nextState;

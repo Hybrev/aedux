@@ -76,6 +76,12 @@ class HostPairing {
     paired.addAll(saved.cast<String, String>());
   }
 
+  void cancelPending() {
+    code = null;
+    pairing = null;
+    _codeExpiry = null;
+  }
+
   void issue(LinkTransport transport) {
     _codeTransport = transport;
     code = newPairCode();

@@ -295,11 +295,17 @@ class HostService extends ChangeNotifier {
     final name = paired.remove(hash);
     try {
       await _pairing.saveDevices();
-      await _sessions.revoke(hash);
-      pairedDeviceError = null;
     } catch (_) {
       if (name != null) paired[hash] = name;
       pairedDeviceError = 'Could not remove this phone.';
+      _notify();
+      return;
+    }
+    try {
+      await _sessions.revoke(hash);
+      pairedDeviceError = null;
+    } catch (_) {
+      pairedDeviceError = 'Phone removed. Could not cleanly close its session.';
     }
     _notify();
   }
@@ -323,8 +329,11 @@ class HostService extends ChangeNotifier {
     _closed = true;
     _timer?.cancel();
     _discovery?.close();
-    await _server?.close(force: true);
-    await _usbServer?.close(force: true);
-    await _sessions.shutdown();
+    _pairing.cancelPending();
+    await Future.wait([
+      if (_server case final server?) server.close(force: true),
+      if (_usbServer case final server?) server.close(force: true),
+      _sessions.shutdown(),
+    ]);
   }
 }
