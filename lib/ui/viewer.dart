@@ -1,6 +1,3 @@
-import 'dart:async';
-import 'dart:math' as math;
-
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
@@ -8,15 +5,19 @@ import 'package:material_ui/material_ui.dart';
 import '../session/local_link.dart';
 import '../session/receiver_controller.dart';
 import 'display_panes.dart';
-import 'edge_panel_toggle.dart';
+import 'rendered_stream.dart';
 import 'shared.dart';
+import 'viewer_layout.dart';
 import 'viewer_window.dart';
 
 export 'display_panes.dart' show largestPane;
 
-class Viewer extends StatelessWidget {
-  const Viewer(this.receiver, {
-    super.key, required this.onDisconnect, this.onUpdateUsbAddress,
+class Viewer extends StatefulWidget {
+  const Viewer(
+    this.receiver, {
+    super.key,
+    required this.onDisconnect,
+    this.onUpdateUsbAddress,
   });
 
   final ReceiverController receiver;
@@ -24,32 +25,100 @@ class Viewer extends StatelessWidget {
   final VoidCallback? onUpdateUsbAddress;
 
   @override
-  Widget build(BuildContext context) {
-    final stream = receiver.media;
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) onDisconnect();
-      },
-      child: SessionViewer(
-        device: receiver.selected?.name ?? 'Computer',
-        mode: receiver.mode,
-        state: receiver.state,
-        transport: receiver.transport,
-        onUpdateUsbAddress: onUpdateUsbAddress,
-        error: receiver.message,
-        onRetry: receiver.connect,
-        onDisconnect: onDisconnect,
-        stream: stream == null
-            ? null
-            : _RenderedStream(
-                key: ObjectKey(stream),
-                stream: stream,
-                onFirstFrame: receiver.videoStarted,
-              ),
-      ),
+  State<Viewer> createState() => _ViewerState();
+}
+
+typedef _ViewerData = ({
+  String device,
+  DisplayMode mode,
+  ReceiverState state,
+  LinkTransport transport,
+  String? error,
+  MediaStream? stream,
+});
+
+class _ViewerState extends State<Viewer> {
+  late _ViewerData _data;
+  Widget? _renderedStream;
+
+  _ViewerData _read() {
+    final receiver = widget.receiver;
+    return (
+      device: receiver.selected?.name ?? 'Computer',
+      mode: receiver.mode,
+      state: receiver.state,
+      transport: receiver.transport,
+      error: receiver.message,
+      stream: receiver.media,
     );
   }
+
+  @override
+  void initState() {
+    super.initState();
+    _data = _read();
+    _updateStream();
+    widget.receiver.addListener(_refresh);
+  }
+
+  @override
+  void didUpdateWidget(Viewer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.receiver != oldWidget.receiver) {
+      oldWidget.receiver.removeListener(_refresh);
+      widget.receiver.addListener(_refresh);
+    }
+    final next = _read();
+    final streamChanged = !identical(next.stream, _data.stream);
+    _data = next;
+    if (streamChanged) _updateStream();
+  }
+
+  void _refresh() {
+    final next = _read();
+    if (next == _data && identical(next.stream, _data.stream)) return;
+    setState(() {
+      final streamChanged = !identical(next.stream, _data.stream);
+      _data = next;
+      if (streamChanged) _updateStream();
+    });
+  }
+
+  void _updateStream() {
+    final stream = _data.stream;
+    _renderedStream = stream == null
+        ? null
+        : RenderedStream(
+            key: ObjectKey(stream),
+            stream: stream,
+            onFirstFrame: () => widget.receiver.videoStarted(),
+          );
+  }
+
+  @override
+  void dispose() {
+    widget.receiver.removeListener(_refresh);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: false,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) widget.onDisconnect();
+    },
+    child: SessionViewer(
+      device: _data.device,
+      mode: _data.mode,
+      state: _data.state,
+      transport: _data.transport,
+      onUpdateUsbAddress: widget.onUpdateUsbAddress,
+      error: _data.error,
+      onRetry: widget.receiver.connect,
+      onDisconnect: widget.onDisconnect,
+      stream: _renderedStream,
+    ),
+  );
 }
 
 class SessionViewer extends StatefulWidget {
@@ -89,40 +158,25 @@ class _SessionViewerState extends State<SessionViewer> {
   final _closePanelFocus = FocusNode(debugLabel: 'Close session controls');
   final _openPanelFocus = FocusNode(debugLabel: 'Show session controls');
   late bool _panelVisible = widget.state != ReceiverState.connected;
-  bool _immersive = false;
-
-  bool _keepsScreenOn(ReceiverState state) =>
-      state == ReceiverState.connected || state == ReceiverState.reconnecting;
+  final _window = SessionWindowFlags();
 
   @override
   void initState() {
     super.initState();
-    if (widget.state == ReceiverState.connected) _enterImmersive();
-    if (_keepsScreenOn(widget.state)) {
-      unawaited(setViewerKeepScreenOn(true));
-    }
+    _window.update(widget.state);
   }
 
-  void _enterImmersive() {
-    if (_immersive) return;
-    _immersive = true;
-    unawaited(setViewerImmersive(true));
-  }
   Offset _panelDock = const Offset(1, 0);
 
   @override
   void didUpdateWidget(SessionViewer oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final keepsScreenOn = _keepsScreenOn(widget.state);
-    if (keepsScreenOn != _keepsScreenOn(oldWidget.state)) {
-      unawaited(setViewerKeepScreenOn(keepsScreenOn));
-    }
+    _window.update(widget.state);
     if (widget.state == ReceiverState.connected &&
         oldWidget.state != ReceiverState.connected) {
       _panelVisible = false;
       _transferPanelFocus(_closePanelFocus, _openPanelFocus);
       _transferPanelFocus(_endFocus, _openPanelFocus);
-      _enterImmersive();
     }
     if (widget.transport == LinkTransport.usb &&
         widget.state == ReceiverState.reconnecting &&
@@ -163,10 +217,7 @@ class _SessionViewerState extends State<SessionViewer> {
 
   @override
   void dispose() {
-    if (_immersive) unawaited(setViewerImmersive(false));
-    if (_keepsScreenOn(widget.state)) {
-      unawaited(setViewerKeepScreenOn(false));
-    }
+    _window.close();
     _retryFocus.dispose();
     _endFocus.dispose();
     _closePanelFocus.dispose();
@@ -185,9 +236,8 @@ class _SessionViewerState extends State<SessionViewer> {
       ReceiverState.failed => ('Connection lost', Icons.warning_amber_outlined),
     };
     final failed = widget.state == ReceiverState.failed;
-    final secondary = Theme.of(context).textTheme.bodySmall?.copyWith(
-      color: surfaces.viewerSecondary,
-    );
+    final secondary = Theme.of(context).textTheme.bodySmall
+        ?.copyWith(color: surfaces.viewerSecondary);
     final content = widget.mode == DisplayMode.extend
         ? 'Extended desktop'
         : 'Mirrored desktop';
@@ -196,15 +246,17 @@ class _SessionViewerState extends State<SessionViewer> {
         : '${widget.device} · $content · ${widget.transport.label}';
     final stageMessage = switch (widget.state) {
       ReceiverState.connecting => 'Opening the display…',
-      ReceiverState.reconnecting => widget.transport == LinkTransport.usb
-          ? 'Reconnect the USB cable to restore the stream.'
-          : 'Trying to restore the stream',
+      ReceiverState.reconnecting =>
+        widget.transport == LinkTransport.usb
+            ? 'Reconnect the USB cable to restore the stream.'
+            : 'Trying to restore the stream',
       ReceiverState.failed =>
         widget.error == null || widget.error == 'Connection lost.'
             ? 'Could not restore screen sharing. Try reconnecting.'
             : widget.error,
       ReceiverState.idle => 'Screen sharing ended.',
-      ReceiverState.connected => widget.stream == null ? 'Waiting for video…' : null,
+      ReceiverState.connected =>
+        widget.stream == null ? 'Waiting for video…' : null,
     };
     final header = Column(
       key: _headerKey,
@@ -217,7 +269,9 @@ class _SessionViewerState extends State<SessionViewer> {
     );
     final stage = ClipRRect(
       key: _stageKey,
-      borderRadius: _panelVisible ? BorderRadius.circular(8) : BorderRadius.zero,
+      borderRadius: _panelVisible
+          ? BorderRadius.circular(8)
+          : BorderRadius.zero,
       child: ColoredBox(
         color: surfaces.viewerStage,
         child: Stack(
@@ -235,9 +289,8 @@ class _SessionViewerState extends State<SessionViewer> {
                     child: Text(
                       stageMessage,
                       textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: Colors.white,
-                      ),
+                      style: Theme.of(context).textTheme.bodyMedium
+                          ?.copyWith(color: Colors.white),
                     ),
                   ),
                 ),
@@ -272,7 +325,9 @@ class _SessionViewerState extends State<SessionViewer> {
             ),
           CloudButton(
             key: const ValueKey('end-session'),
-            variant: failed ? CloudButtonVariant.viewerSecondary : CloudButtonVariant.viewer,
+            variant: failed
+                ? CloudButtonVariant.viewerSecondary
+                : CloudButtonVariant.viewer,
             focusNode: _endFocus,
             onPressed: widget.onDisconnect,
             child: Text(failed ? 'Choose another device' : 'Disconnect'),
@@ -290,7 +345,7 @@ class _SessionViewerState extends State<SessionViewer> {
         body: DisplayFeatureSubScreen(
           anchorPoint: largestPane(MediaQuery.of(context)).center,
           child: SafeArea(
-            child: _ViewerLayout(
+            child: ViewerLayout(
               header: header,
               stage: stage,
               actions: actions,
@@ -308,211 +363,4 @@ class _SessionViewerState extends State<SessionViewer> {
       ),
     );
   }
-}
-
-class _ViewerLayout extends StatelessWidget {
-  const _ViewerLayout({
-    required this.header,
-    required this.stage,
-    required this.actions,
-    required this.panelVisible,
-    required this.onOpenPanel,
-    required this.onClosePanel,
-    required this.openPanelFocus,
-    required this.closePanelFocus,
-    required this.collapsedStatus,
-    required this.panelDock,
-    required this.onPanelDocked,
-  });
-
-  final Widget header;
-  final Widget stage;
-  final Widget actions;
-  final bool panelVisible;
-  final VoidCallback onOpenPanel;
-  final VoidCallback onClosePanel;
-  final FocusNode openPanelFocus;
-  final FocusNode closePanelFocus;
-  final String collapsedStatus;
-  final Offset panelDock;
-  final ValueChanged<Offset> onPanelDocked;
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, bounds) {
-      final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
-      final gestures = MediaQuery.systemGestureInsetsOf(context);
-      final wide = bounds.maxWidth >= 840 &&
-          bounds.maxHeight >= 280 &&
-          scale <= 1.3;
-      final panel = _SessionControls(
-        header: header,
-        actions: actions,
-        closeFocus: closePanelFocus,
-        onClose: onClosePanel,
-        compact: !wide,
-      );
-
-      return FocusTraversalGroup(
-        policy: WidgetOrderTraversalPolicy(),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(child: stage),
-                if (panelVisible && wide)
-                  SizedBox(width: 328, child: panel),
-              ],
-            ),
-            if (panelVisible && !wide)
-              Align(
-                alignment: Alignment.bottomCenter,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: 560,
-                    maxHeight: bounds.maxHeight * 0.7,
-                  ),
-                  child: panel,
-                ),
-              ),
-            if (!panelVisible) ...[
-              Semantics(liveRegion: true, label: collapsedStatus),
-              EdgePanelToggle(
-                key: const ValueKey('viewer-panel-toggle'),
-                size: bounds.biggest,
-                focusNode: openPanelFocus,
-                onPressed: onOpenPanel,
-                initialDock: panelDock,
-                onDocked: onPanelDocked,
-                insets: EdgeInsets.fromLTRB(
-                  math.max(16, gestures.left),
-                  math.max(16, gestures.top),
-                  math.max(16, gestures.right),
-                  math.max(16, gestures.bottom),
-                ),
-              ),
-            ],
-          ],
-        ),
-      );
-    },
-  );
-}
-
-class _SessionControls extends StatelessWidget {
-  const _SessionControls({
-    required this.header,
-    required this.actions,
-    required this.closeFocus,
-    required this.onClose,
-    required this.compact,
-  });
-
-  final Widget header;
-  final Widget actions;
-  final FocusNode closeFocus;
-  final VoidCallback onClose;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) => Material(
-    color: CloudSurfaces.of(context).viewer,
-    borderRadius: compact
-        ? const BorderRadius.vertical(top: Radius.circular(16))
-        : BorderRadius.zero,
-    child: ListView(
-      primary: false,
-      shrinkWrap: compact,
-      padding: const EdgeInsets.all(16),
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(child: header),
-            FocusRing(
-              color: Colors.white,
-              radius: 24,
-              child: IconButton(
-                focusNode: closeFocus,
-                tooltip: 'Close session controls',
-                style: IconButton.styleFrom(
-                  foregroundColor: Colors.white,
-                  minimumSize: const Size(48, 48),
-                ),
-                onPressed: onClose,
-                icon: const Icon(Icons.close),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        actions,
-      ],
-    ),
-  );
-}
-
-class _RenderedStream extends StatefulWidget {
-  const _RenderedStream({
-    required super.key,
-    required this.stream,
-    required this.onFirstFrame,
-  });
-
-  final MediaStream stream;
-  final VoidCallback onFirstFrame;
-
-  @override
-  State<_RenderedStream> createState() => _RenderedStreamState();
-}
-
-class _RenderedStreamState extends State<_RenderedStream> {
-  final _renderer = RTCVideoRenderer();
-  late final Future<void> _initialize;
-
-  @override
-  void initState() {
-    super.initState();
-    _renderer.onFirstFrameRendered = () {
-      if (mounted) widget.onFirstFrame();
-    };
-    _initialize = _renderer.initialize().then((_) {
-      if (mounted) _renderer.srcObject = widget.stream;
-    });
-  }
-
-  @override
-  void dispose() {
-    _renderer.onFirstFrameRendered = null;
-    unawaited(
-      _initialize.then((_) => _renderer.dispose()).catchError((Object _) {}),
-    );
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => FutureBuilder<void>(
-    future: _initialize,
-    builder: (context, snapshot) {
-      if (snapshot.hasError) {
-        return const Center(
-          child: Text(
-            'The video viewer could not start.',
-            style: TextStyle(color: Colors.white),
-          ),
-        );
-      }
-      if (snapshot.connectionState != ConnectionState.done) {
-        return const Center(
-          child: CircularProgressIndicator(color: Colors.white),
-        );
-      }
-      return RTCVideoView(
-        _renderer,
-        objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
-      );
-    },
-  );
 }

@@ -51,4 +51,29 @@ The Mac reports p50 and p95 for WindowServer display time to capture callback an
 
 Run the shared native sizing cases with `cc -std=c11 test/stream_size_test.c -o /tmp/aedux-stream-size-test && /tmp/aedux-stream-size-test`.
 
+## Refactor verification
+
+Use commit `6be3f3c` for matched before-and-after runs. Local verification covers Flutter and HTTPS loopback tests, macOS native buffer and delivery tests, macOS and Android profile builds, and Go relay race tests. The native delivery test exercises a saturated pool, the last frame after capture goes idle, reconfiguration, and shutdown with a retry pending.
+
+After building the macOS profile app, run the capture delivery test from the repo root.
+
+```sh
+frameworks="$PWD/build/macos/Build/Products/Profile"
+test_dir=$(mktemp -d)
+clang -fobjc-arc -F "$frameworks" -Wl,-rpath,"$frameworks" \
+  test/macos_capture_delivery_test.m macos/Runner/CaptureDelivery.m \
+  macos/Runner/CaptureTimings.m -framework WebRTC -framework ScreenCaptureKit \
+  -framework CoreMedia -framework CoreVideo -framework Foundation \
+  -o "$test_dir/capture-delivery"
+"$test_dir/capture-delivery"
+```
+
+Compile `test/windows_capture_pixels_benchmark.cpp` with `windows/runner/capture_pixels.cpp` using C++17 and release optimizations. Run with `--benchmark` to test byte equality and time three warmed runs per output preset. The candidate matched all 72 input, stride, and preset cases on Apple Silicon. Median 4K downscale and conversion improved by 25–32% on that machine. Windows uses the existing converter until the candidate matches byte-for-byte and gains at least 10% across three warmed runs on the target host.
+
+Release checks still need these setups.
+
+- **Windows 11 host with WDK, IddCx driver, and Android receiver.** Build the host and driver, then exercise GPU scaling, CPU fallback, readback saturation, resize, and repeated start/stop. The final frame must arrive after an idle period, stale frames must be discarded, and the virtual monitor must disappear after the lease ends.
+- **Compatible macOS USB network adapter and physical Android receiver.** Run Mirror and Extend with Wi-Fi on and off. Verify relay-only traffic on the cable and recovery after unplug, reconnect, and a changed DHCP address. The workspace must survive recovery within 45 seconds and be removed after expiry.
+- **Physical Android receiver and timing camera for both hosts.** Check the short screen timeout while connected and reconnecting, gesture reveal, rotation or fold, live presets, and window positions. Run matched 1080p60 Mirror and Extend and 720p60 Extend. Soak 1080p60 Extend for 60 minutes and film at least 30 transitions near each end. Record p50/p95 latency, FPS, freezes, CPU, memory, and stage timings. Check the under-80-ms target and investigate a repeatable p95 regression of at least 17 ms, lower delivered FPS, additional freezes, or sustained memory growth.
+
 The Windows driver derives from Microsoft's MIT-licensed [Indirect Display sample](https://github.com/microsoft/Windows-driver-samples/tree/d5569c08aa2818c6240744bb47a00f67f20fdb54/video/IndirectDisplay). Its license is included with the driver source.
