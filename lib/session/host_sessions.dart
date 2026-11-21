@@ -36,6 +36,19 @@ class HostSessions {
   bool get busy => _attempt != null || _ending != null;
   bool get ownsResources => _session != null || _usbReservation != null;
 
+  Future<bool> applyExtendQuality(StreamResolution quality) async {
+    final session = _session;
+    final display = session?.extendDisplay;
+    if (session == null || display == null) return false;
+    await session.desktop.setResolution(quality);
+    final current = _session;
+    if (current == null || !identical(current.desktop, session.desktop)) {
+      return false;
+    }
+    current.extendDisplay = display.withVideoLines(quality.lines);
+    return true;
+  }
+
   Future<void> revoke(String owner) async {
     if (_attempt case final attempt? when attempt.owner == owner) {
       attempt.cancelled = true;
@@ -105,6 +118,7 @@ class HostSessions {
     String? mirrorSource,
     StreamResolution resolution,
     DisplaySize? customExtendSize,
+    StreamResolution? extendQuality,
   ) async {
     if (_closed) {
       throw const LinkException('The desktop session has ended.', 410);
@@ -193,6 +207,7 @@ class HostSessions {
             ? customExtendSize ??
                   DisplaySize.parse(data['clientDisplay'])?.landscape
             : null,
+        extendQuality,
       );
     }
 
@@ -239,12 +254,13 @@ class HostSessions {
     String? mirrorSource,
     StreamResolution resolution,
     DisplaySize? requestedSize,
+    StreamResolution? extendQuality,
   ) async {
     final attempt = _attempt = _SessionAttempt(id, owner, transport);
     final existing = _session;
     _notify();
     CapturedDesktop? desktop;
-    var extendDisplay = existing?.extendDisplay;
+    ExtendDisplay? extendDisplay;
     HostPeer? peer;
     var attached = false;
     void requireCurrent() {
@@ -268,6 +284,7 @@ class HostSessions {
       if (existing == null && mode == DisplayMode.extend) {
         (desktop, extendDisplay) = await _startExtend(
           requestedSize,
+          extendQuality,
           requireCurrent,
         );
       } else if (existing == null) {
@@ -300,7 +317,7 @@ class HostSessions {
         transport,
         relay,
         source,
-        extendDisplay,
+        existing?.extendDisplay ?? extendDisplay,
         peer,
         DateTime.now().add(leaseDuration),
       );
@@ -330,27 +347,42 @@ class HostSessions {
 
   Future<(CapturedDesktop, ExtendDisplay)> _startExtend(
     DisplaySize? requestedSize,
+    StreamResolution? extendQuality,
     void Function() requireCurrent,
   ) async {
     var reason = 'Client display size unavailable or unsupported.';
     if (requestedSize != null) {
       try {
+        final quality = extendQuality ?? StreamResolution.native;
         final desktop = await capture.start(
           DisplayMode.extend,
           null,
           extendSize: requestedSize,
+          resolution: quality,
         );
-        return (desktop, ExtendDisplay(requestedSize));
+        return (
+          desktop,
+          ExtendDisplay(requestedSize, videoLines: quality.lines),
+        );
       } on LinkException catch (failure) {
         if (failure.status != 409) rethrow;
         reason = failure.message;
       }
     }
     requireCurrent();
-    final desktop = await capture.start(DisplayMode.extend, null);
+    final quality = extendQuality ?? StreamResolution.p1080;
+    final desktop = await capture.start(
+      DisplayMode.extend,
+      null,
+      resolution: quality,
+    );
     return (
       desktop,
-      ExtendDisplay(DisplaySize.fallback, fallbackReason: reason),
+      ExtendDisplay(
+        DisplaySize.fallback,
+        videoLines: quality.lines,
+        fallbackReason: reason,
+      ),
     );
   }
 
@@ -416,7 +448,7 @@ class _HostSession {
   final LinkTransport transport;
   final UsbRelayLease? relay;
   final CapturedDesktop desktop;
-  final ExtendDisplay? extendDisplay;
+  ExtendDisplay? extendDisplay;
   final HostPeer peer;
   DateTime deadline;
 

@@ -15,6 +15,7 @@ export 'host_pairing.dart' show PairRequest;
 
 const _hostSettings = 'host-settings';
 const _extendSettings = 'extend-display';
+const _extendQualitySettings = 'extend-video';
 
 class HostService extends ChangeNotifier {
   HostService(
@@ -54,6 +55,7 @@ class HostService extends ChangeNotifier {
       mirrorSource,
       _resolution,
       _customExtendSize,
+      supportsExtendQuality ? _extendQuality : null,
     ),
   );
   List<String> addresses = [];
@@ -75,6 +77,17 @@ class HostService extends ChangeNotifier {
   DisplaySize? _customExtendSize;
   bool _savingExtendSize = false;
   String? _extendSizeError;
+
+  StreamResolution _extendQuality = StreamResolution.p1080;
+  bool _updatingExtendQuality = false;
+  bool _extendQualityUnsaved = false;
+  String? _extendQualityError;
+
+  bool get supportsExtendQuality => capture.supportsExtendQuality;
+  StreamResolution get extendQuality => _extendQuality;
+  bool get updatingExtendQuality => _updatingExtendQuality;
+  bool get extendQualityUnsaved => _extendQualityUnsaved;
+  String? get extendQualityError => _extendQualityError;
 
   DisplaySize? get customExtendSize => _customExtendSize;
   ExtendDisplay? get activeExtendDisplay => _sessions.activeExtendDisplay;
@@ -121,6 +134,22 @@ class HostService extends ChangeNotifier {
         _customExtendSize = null;
       } on FileSystemException {
         _customExtendSize = null;
+      }
+      if (supportsExtendQuality) {
+        try {
+          final settings = await store.read(_extendQualitySettings);
+          _extendQuality = switch (settings['resolution']) {
+            0 => StreamResolution.native,
+            720 => StreamResolution.p720,
+            _ => StreamResolution.p1080,
+          };
+        } on FormatException {
+          _extendQuality = StreamResolution.p1080;
+        } on TypeError {
+          _extendQuality = StreamResolution.p1080;
+        } on FileSystemException {
+          _extendQuality = StreamResolution.p1080;
+        }
       }
       addresses = loopbackOnly
           ? [InternetAddress.loopbackIPv4.address]
@@ -202,11 +231,54 @@ class HostService extends ChangeNotifier {
     }
   }
 
+  Future<void> selectExtendQuality(StreamResolution quality) async {
+    if (_closed ||
+        !listening ||
+        busy ||
+        !supportsExtendQuality ||
+        !StreamResolution.extendPresets.contains(quality) ||
+        _updatingExtendQuality ||
+        (quality == _extendQuality && !_extendQualityUnsaved)) {
+      return;
+    }
+
+    final desktop = _sessions.desktop;
+    _updatingExtendQuality = true;
+    _extendQualityError = null;
+    _notify();
+    try {
+      if (activeMode == DisplayMode.extend && quality != _extendQuality) {
+        try {
+          if (!await _sessions.applyExtendQuality(quality) || _closed) return;
+        } catch (_) {
+          if (identical(_sessions.desktop, desktop)) {
+            _extendQualityError = 'Could not change Extend video quality.';
+          }
+          return;
+        }
+      }
+      _extendQuality = quality;
+      try {
+        await store.write(_extendQualitySettings, {
+          'resolution': quality.lines,
+        });
+        _extendQualityUnsaved = false;
+      } catch (_) {
+        _extendQualityUnsaved = true;
+        _extendQualityError = 'Could not save Extend video quality.';
+      }
+    } finally {
+      _updatingExtendQuality = false;
+      _notify();
+    }
+  }
+
   Future<void> selectResolution(StreamResolution resolution) async {
     if (_closed ||
         !listening ||
         busy ||
         activeMode == DisplayMode.extend ||
+        !StreamResolution.mirrorPresets.contains(resolution) ||
         _updatingResolution ||
         (resolution == _resolution && !_resolutionUnsaved)) {
       return;

@@ -29,7 +29,26 @@ class DisplaySize {
   DisplaySize get landscape =>
       width < height ? DisplaySize._(height, width) : this;
 
-  DisplaySize get videoSize => DisplaySize._(width & ~1, height & ~1);
+  DisplaySize videoSize(int lines) {
+    var videoWidth = width;
+    var videoHeight = height;
+    if (lines > 0) {
+      // Same bounding box and integer rounding as native/stream_size.h.
+      final longEdge = lines * 16 ~/ 9;
+      final maxWidth = width >= height ? longEdge : lines;
+      final maxHeight = width >= height ? lines : longEdge;
+      if (width > maxWidth || height > maxHeight) {
+        if (width * maxHeight >= height * maxWidth) {
+          videoWidth = maxWidth;
+          videoHeight = height * maxWidth ~/ width;
+        } else {
+          videoWidth = width * maxHeight ~/ height;
+          videoHeight = maxHeight;
+        }
+      }
+    }
+    return DisplaySize._(videoWidth & ~1, videoHeight & ~1);
+  }
 
   Map<String, int> toJson() => {'width': width, 'height': height};
 
@@ -45,10 +64,18 @@ class DisplaySize {
 }
 
 class ExtendDisplay {
-  const ExtendDisplay(this.monitor, {this.fallbackReason});
+  const ExtendDisplay(
+    this.monitor, {
+    required this.videoLines,
+    this.fallbackReason,
+  });
 
   final DisplaySize monitor;
+  final int videoLines;
   final String? fallbackReason;
 
-  DisplaySize get video => monitor.videoSize;
+  DisplaySize get video => monitor.videoSize(videoLines);
+
+  ExtendDisplay withVideoLines(int lines) =>
+      ExtendDisplay(monitor, videoLines: lines, fallbackReason: fallbackReason);
 }

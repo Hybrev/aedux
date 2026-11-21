@@ -173,6 +173,8 @@ class _HostSettings extends StatelessWidget {
               ),
             ),
           _ExtendMonitorSettings(host),
+          if (host.supportsExtendQuality)
+            _StreamResolutionSelector(host, extend: true),
           _StreamResolutionSelector(host),
           const Divider(),
           Text('Connection', style: type.labelLarge),
@@ -228,8 +230,13 @@ class _ActiveSession extends StatelessWidget {
           value: '${display.monitor} px',
         ),
         _SessionDetail(label: 'Video target', value: '${display.video} px'),
+        if (host.supportsExtendQuality)
+          _StreamResolutionSelector(host, extend: true),
         if (display.fallbackReason case final reason?)
-          StatusText('Using 1920 × 1080. $reason', icon: Icons.info_outline),
+          StatusText(
+            'Using a 1920 × 1080 monitor. $reason',
+            icon: Icons.info_outline,
+          ),
       ],
       const SizedBox(height: 8),
       CloudButton(onPressed: host.endSession, child: const Text('Disconnect')),
@@ -461,43 +468,63 @@ class _CustomMonitorSizeDialogState extends State<_CustomMonitorSizeDialog> {
 }
 
 class _StreamResolutionSelector extends StatelessWidget {
-  const _StreamResolutionSelector(this.host);
+  const _StreamResolutionSelector(this.host, {this.extend = false});
+
+  final bool extend;
 
   final HostService host;
 
   @override
   Widget build(BuildContext context) {
-    final enabled = host.listening && !host.busy && !host.updatingResolution;
+    final label = extend ? 'Extend video quality' : 'Mirror stream resolution';
+    final selected = extend ? host.extendQuality : host.resolution;
+    final updating = extend
+        ? host.updatingExtendQuality
+        : host.updatingResolution;
+    final error = extend ? host.extendQualityError : host.resolutionError;
+    final unsaved = extend ? host.extendQualityUnsaved : host.resolutionUnsaved;
+    final select = extend ? host.selectExtendQuality : host.selectResolution;
+    final presets = extend
+        ? StreamResolution.extendPresets
+        : StreamResolution.mirrorPresets;
+    final enabled = host.listening && !host.busy && !updating;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 8,
       children: [
         Semantics(
-          label: 'Mirror stream resolution',
+          label: label,
           child: InputDecorator(
-            decoration: InputDecoration(
-              labelText: 'Mirror stream resolution',
-              enabled: enabled,
-            ),
+            decoration: InputDecoration(labelText: label, enabled: enabled),
             child: DropdownButtonHideUnderline(
               child: DropdownButton<StreamResolution>(
-                value: host.resolution,
+                value: selected,
                 isExpanded: true,
                 itemHeight: null,
                 onChanged: enabled
                     ? (resolution) {
                         if (resolution != null) {
-                          host.selectResolution(resolution);
+                          select(resolution);
                         }
                       }
                     : null,
                 items: [
-                  for (final resolution in StreamResolution.values)
+                  for (final resolution in presets)
                     DropdownMenuItem(
                       value: resolution,
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 8),
-                        child: Text('${resolution.lines}p'),
+                        child: Text(
+                          extend
+                              ? switch (resolution) {
+                                  StreamResolution.p1080 => 'Smooth (1080p)',
+                                  StreamResolution.p720 =>
+                                    'Lower bandwidth (720p)',
+                                  StreamResolution.native => 'Native',
+                                  StreamResolution.p540 => '540p',
+                                }
+                              : '${resolution.lines}p',
+                        ),
                       ),
                     ),
                 ],
@@ -508,24 +535,20 @@ class _StreamResolutionSelector extends StatelessWidget {
         Semantics(
           liveRegion: true,
           child: Text(
-            host.updatingResolution
-                ? 'Updating stream resolution…'
-                : host.resolutionError ?? 'Maximum video size. The stream may use a lower resolution.',
+            updating ? 'Updating stream resolution…' : error ?? 'Maximum video size. The stream may use a lower resolution.',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: host.resolutionError == null
+              color: error == null
                   ? Theme.of(context).colorScheme.onSurfaceVariant
                   : Theme.of(context).colorScheme.error,
             ),
           ),
         ),
-        if (host.resolutionUnsaved)
+        if (unsaved)
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: CloudButton(
               variant: CloudButtonVariant.text,
-              onPressed: enabled
-                  ? () => host.selectResolution(host.resolution)
-                  : null,
+              onPressed: enabled ? () => select(selected) : null,
               child: const Text('Retry saving'),
             ),
           ),

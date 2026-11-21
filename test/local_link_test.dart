@@ -10,6 +10,11 @@ import 'package:aedux/session/peer.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class TestCapture extends DesktopCapture {
+  TestCapture({this.supportsExtendQuality = false});
+
+  @override
+  final bool supportsExtendQuality;
+
   final desktop = TestDesktop();
   int starts = 0;
   StreamResolution? startResolution;
@@ -540,6 +545,105 @@ void main() {
       expect(restarted.customExtendSize, custom);
       await restarted.saveExtendSize(null);
       expect(await store.read('extend-display'), {'customSize': null});
+    },
+  );
+
+  test(
+    'macOS changes Extend video quality without replacing the monitor',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'aedux-extend-quality-',
+      );
+      final store = LocalStore(directory);
+      addTearDown(() => directory.delete(recursive: true));
+      final token = randomToken();
+      await store.write('devices', {tokenDigest(token): 'Test phone'});
+      final identity = await HostIdentity.load(store);
+      final capture = TestCapture(supportsExtendQuality: true);
+      final host = HostService(store, identity, capture, 'Test computer');
+      addTearDown(() async {
+        await host.shutdown();
+        host.dispose();
+      });
+      await host.start(loopbackOnly: true);
+      final client = LocalClient(
+        HostAddress('127.0.0.1', identity.pin),
+        port: host.localPort!,
+      );
+      addTearDown(client.close);
+      final session = {
+        'session': randomToken(),
+        'mode': 'extend',
+        'offer': 'sdp',
+        'clientDisplay': {'width': 3200, 'height': 1440},
+      };
+      await client.post('/session/start', session, token: token);
+      expect(host.extendQuality, StreamResolution.p1080);
+      expect(capture.startResolution, StreamResolution.p1080);
+      final monitor = host.activeExtendDisplay!.monitor;
+      expect(monitor.toString(), '3200 × 1440');
+      expect(host.activeExtendDisplay!.video.toString(), '1920 × 864');
+
+      await host.selectExtendQuality(StreamResolution.native);
+      expect(host.activeExtendDisplay!.video, monitor);
+      expect(capture.desktop.resolutions, [StreamResolution.native]);
+
+      capture.desktop.applyResolution = () async =>
+          throw StateError('capture rejected');
+      await host.selectExtendQuality(StreamResolution.p720);
+      expect(host.extendQualityError, isNotNull);
+      expect(host.extendQuality, StreamResolution.native);
+      expect(host.activeExtendDisplay!.video, monitor);
+      expect(await store.read('extend-video'), {'resolution': 0});
+
+      capture.desktop.applyResolution = null;
+      await host.selectExtendQuality(StreamResolution.p720);
+      expect(host.extendQualityError, isNull);
+      expect(host.activeExtendDisplay!.video.toString(), '1280 × 576');
+      await client.post('/session/start', {
+        ...session,
+        'resume': true,
+      }, token: token);
+      expect(host.activeExtendDisplay!.monitor, monitor);
+      expect(host.activeExtendDisplay!.video.toString(), '1280 × 576');
+      expect(capture.starts, 1);
+      expect(capture.desktop.closedDisplays, 0);
+      await host.endSession();
+
+      await host.saveExtendSize(
+        DisplaySize.parse({'width': 1440, 'height': 3200}),
+      );
+      await client.post('/session/start', {
+        ...session,
+        'session': randomToken(),
+      }, token: token);
+      expect(host.activeExtendDisplay!.monitor.toString(), '1440 × 3200');
+      expect(host.activeExtendDisplay!.video.toString(), '576 × 1280');
+      await host.endSession();
+
+      capture.sizedStartFailure = const LinkException('Mode unavailable.', 409);
+      await client.post('/session/start', {
+        ...session,
+        'session': randomToken(),
+      }, token: token);
+      expect(host.activeExtendDisplay!.monitor, DisplaySize.fallback);
+      expect(host.activeExtendDisplay!.video.toString(), '1280 × 720');
+      expect(host.activeExtendDisplay!.fallbackReason, 'Mode unavailable.');
+      expect(capture.startResolution, StreamResolution.p720);
+
+      final restarted = HostService(
+        store,
+        identity,
+        TestCapture(supportsExtendQuality: true),
+        'Restarted',
+      );
+      addTearDown(() async {
+        await restarted.shutdown();
+        restarted.dispose();
+      });
+      await restarted.start(loopbackOnly: true);
+      expect(restarted.extendQuality, StreamResolution.p720);
+      expect(restarted.resolution, StreamResolution.p1080);
     },
   );
 

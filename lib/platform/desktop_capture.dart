@@ -15,7 +15,11 @@ const _extend1xTrial = kProfileMode && bool.fromEnvironment('AEDUX_EXTEND_1X');
 enum StreamResolution {
   p1080(1080),
   p720(720),
-  p540(540);
+  p540(540),
+  native(0);
+
+  static const mirrorPresets = [p1080, p720, p540];
+  static const extendPresets = [p1080, p720, native];
 
   const StreamResolution(this.lines);
   final int lines;
@@ -34,6 +38,8 @@ class DesktopScreen {
 }
 
 class DesktopCapture {
+  bool get supportsExtendQuality => Platform.isMacOS;
+
   Future<bool> canExtend() async {
     try {
       return await _channel.invokeMethod<bool>('canExtend') ?? false;
@@ -92,7 +98,7 @@ class DesktopCapture {
 
     final extend = mode == DisplayMode.extend;
     final requestedSize = extend ? extendSize : null;
-    final captureResolution = requestedSize == null ? resolution.lines : 0;
+    final captureResolution = resolution.lines;
     var created = false;
     try {
       final String sourceId;

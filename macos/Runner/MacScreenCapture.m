@@ -11,6 +11,7 @@
 @property(nonatomic) NSUInteger captureGeneration;
 @property(nonatomic) BOOL lookingUpDisplay;
 @property(nonatomic) AeduxFrameSize sourceSize;
+@property(nonatomic) BOOL capturingExtend;
 @property(nonatomic, copy) FlutterResult resolutionResult;
 @property(atomic, strong) CaptureDelivery *delivery;
 @property(nonatomic, strong) RTCVideoSource *source;
@@ -133,9 +134,10 @@ static FlutterError *CaptureEnded(void) {
       }
 
       self.sourceSize = nativeSize;
+      self.capturingExtend = !CGSizeEqualToSize(sourceSize, CGSizeZero);
       CaptureDelivery *delivery = [[CaptureDelivery alloc]
           initWithDelegate:source queue:queue
-          detachSurfaces:!CGSizeEqualToSize(sourceSize, CGSizeZero)
+          detachSurfaces:self.capturingExtend
           diagnostics:diagnostics];
       delivery.configuration = configuration;
       self.delivery = delivery;
@@ -173,7 +175,8 @@ static FlutterError *CaptureEnded(void) {
   CaptureDelivery *delivery = self.delivery;
   SCStreamConfiguration *current = delivery.configuration;
   if (stream == nil || current == nil || self.resolutionResult != nil ||
-      !AeduxValidResolution(resolution)) {
+      !(AeduxValidResolution(resolution) ||
+        (self.capturingExtend && resolution == AEDUX_NATIVE_RESOLUTION))) {
     result(ResolutionError(@"The stream resolution could not be changed."));
     return;
   }
