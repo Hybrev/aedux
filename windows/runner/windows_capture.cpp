@@ -96,11 +96,18 @@ std::vector<WindowsCapture::SenderStats> VideoSenderStats(
 class Peer : public RTCPeerConnectionObserver {
  public:
   Peer(scoped_refptr<RTCPeerConnectionFactory> factory,
-       scoped_refptr<RTCVideoTrack> track, const std::string& offer)
+       scoped_refptr<RTCVideoTrack> track, const std::string& offer,
+       const std::optional<WindowsCapture::RelayCredentials>& relay)
       : factory_(std::move(factory)), state_(std::make_shared<AnswerState>()) {
     RTCConfiguration config;
     config.offer_to_receive_audio = false;
     config.offer_to_receive_video = false;
+    if (relay) {
+      config.type = IceTransportsType::kRelay;
+      config.ice_servers[0].uri = relay->url.c_str();
+      config.ice_servers[0].username = relay->username.c_str();
+      config.ice_servers[0].password = relay->password.c_str();
+    }
     peer_ = factory_->Create(config, RTCMediaConstraints::Create());
     if (!peer_) throw std::runtime_error("Could not create WebRTC peer");
     peer_->RegisterRTCPeerConnectionObserver(this);
@@ -773,9 +780,10 @@ std::optional<bool> WindowsCapture::PollResolutionUpdate() {
   return impl_->PollResolutionUpdate();
 }
 
-int WindowsCapture::Answer(const std::string& offer) {
+int WindowsCapture::Answer(const std::string& offer,
+                           const std::optional<RelayCredentials>& relay) {
   const int id = impl_->next_id++;
-  impl_->peers.emplace(id, std::make_unique<Peer>(impl_->factory, impl_->track, offer));
+  impl_->peers.emplace(id, std::make_unique<Peer>(impl_->factory, impl_->track, offer, relay));
   return id;
 }
 

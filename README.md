@@ -1,8 +1,10 @@
 # Aedux
 
-Use an Android phone as a display for a Windows or macOS computer over local Wi-Fi. Mirror shares an existing display. Extend attaches a second display to the host desktop.
+Use an Android phone as a display for a Windows or macOS computer over a local network. Mirror shares an existing display. Extend attaches a second display to the host desktop.
 
 ## Run locally
+
+Install Go 1.23 or later when building either desktop host. The host build bundles the USB media relay.
 
 - Android receiver: `flutter build apk --debug`.
 - macOS host: `flutter build macos`. macOS 13 or later with Screen Recording permission is required for ScreenCaptureKit. Extend uses the private `CGVirtualDisplay` interface, so test each proposed macOS version and hardware configuration before listing it as supported.
@@ -10,6 +12,14 @@ Use an Android phone as a display for a Windows or macOS computer over local Wi-
 - Run `flutter analyze` and `flutter test`. The pairing and session tests use loopback networking.
 
 Open the host and select **Show pairing code**. Use **Scan pairing code** or enter the address and full code on Android. Approve the phone on the host, then choose **Mirror** or **Extend** on Android. Discovery uses UDP 42618 and pairing/signaling uses HTTPS on TCP 42617. The Wi-Fi network also needs to allow peer-to-peer WebRTC traffic. If discovery fails, use the QR or manual connection. Extend uses a fixed 1920 × 1080 workspace throughout the session. The Mac virtual monitor uses a 2× HiDPI backing display and captures it at 1920 × 1080.
+
+## USB tethering
+
+Connect Android with a data cable and enable **USB tethering** in Android settings. On the host, open **Display settings**, select **Refresh USB**, and choose the phone’s adapter. Select **Pair over USB** and scan the code. For manual entry, also select **Use USB tethering** on the phone. A Mac can use this connection when macOS exposes the phone as an active USB network adapter. [Android tethering instructions](https://support.google.com/android/answer/9059108?hl=en)
+
+USB pairing uses TCP 42619 and video uses UDP 42619 on the selected adapter. On Windows, allow the bundled relay through the firewall for the tether network if prompted. The viewer shows **USB** while streaming and retries the cable path while the session lease is open. If the address changes after reconnecting, use **Update USB address** on the phone and enter the address shown on the host.
+
+For release verification, test Mirror and Extend on a physical phone with Wi-Fi on and off. Verify relay candidates in the profile receiver log and check packet counters on the tether and Wi-Fi adapters. Unplug and reconnect during Extend, repeat with an address change, and verify that the workspace survives within the lease and is removed after expiry. Compare median and p95 latency with Wi-Fi at the same resolution and frame rate.
 
 ## Release checks
 

@@ -175,6 +175,7 @@ class _HostSettings extends StatelessWidget {
           const Divider(),
           Text('Connection', style: type.labelLarge),
           const Text('Wi-Fi · Local network'),
+          _UsbAdapterSettings(host),
           Align(
             alignment: AlignmentDirectional.centerStart,
             child: CloudButton(
@@ -212,12 +213,87 @@ class _ActiveSession extends StatelessWidget {
         label: 'Display mode',
         value: modeName(mode == DisplayMode.extend),
       ),
-      const _SessionDetail(label: 'Connection', value: 'Wi-Fi'),
+      _SessionDetail(label: 'Connection', value: host.activeTransport.label),
+      if (host.activeTransport == LinkTransport.usb)
+        _SessionDetail(
+          label: 'USB address',
+          value: host.usb.address ?? 'Waiting for the USB tether',
+        ),
       _StreamResolutionSelector(host),
       const SizedBox(height: 8),
       CloudButton(onPressed: host.endSession, child: const Text('Disconnect')),
     ],
   );
+}
+
+class _UsbAdapterSettings extends StatelessWidget {
+  const _UsbAdapterSettings(this.host);
+
+  final HostService host;
+
+  @override
+  Widget build(BuildContext context) {
+    final usb = host.usb;
+    final selected = usb.adapters.any((adapter) => adapter.id == usb.selectedId)
+        ? usb.selectedId : null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 8,
+      children: [
+        Text('USB tethering', style: Theme.of(context).textTheme.labelLarge),
+        if (usb.adapters.isEmpty)
+          const Text('Connect your phone, enable USB tethering, then refresh. '
+              'Your computer must recognize the phone as a USB network adapter.')
+        else
+          InputDecorator(
+            decoration: const InputDecoration(labelText: 'USB adapter'),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<String>(
+                value: selected,
+                hint: const Text('Select an adapter'),
+                isExpanded: true,
+                onChanged: host.busy || host.pairing != null ? null : (id) {
+                  if (id != null) host.refreshUsbAdapters(selection: id);
+                },
+                items: [
+                  const DropdownMenuItem(value: '', child: Text('Off')),
+                  for (final adapter in usb.adapters)
+                    DropdownMenuItem(
+                      value: adapter.id,
+                      child: Text('${adapter.name} · ${adapter.address}',
+                          overflow: TextOverflow.ellipsis),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        if (usb.error case final message?)
+          StatusText(message, icon: Icons.info_outline),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            if (usb.address != null)
+              CloudButton(
+                variant: CloudButtonVariant.secondary,
+                onPressed: host.busy ? null : () => showDialog<void>(
+                  context: context,
+                  builder: (_) => HostPairingDialog(
+                    host: host, transport: LinkTransport.usb,
+                  ),
+                ),
+                child: const Text('Pair over USB'),
+              ),
+            CloudButton(
+              variant: CloudButtonVariant.text,
+              onPressed: host.busy ? null : host.refreshUsbAdapters,
+              child: const Text('Refresh USB'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
 }
 
 class _StreamResolutionSelector extends StatelessWidget {

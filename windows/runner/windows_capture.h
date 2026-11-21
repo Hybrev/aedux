@@ -23,7 +23,13 @@ class WindowsCapture {
   static bool IsSupported();
   bool BeginResolutionUpdate(int resolution);
   std::optional<bool> PollResolutionUpdate();
-  int Answer(const std::string& offer);
+  struct RelayCredentials {
+    std::string url;
+    std::string username;
+    std::string password;
+  };
+
+  int Answer(const std::string& offer, const std::optional<RelayCredentials>& relay);
   std::optional<std::string> PollAnswer(int id);
   void ClosePeer(int id);
   std::vector<SenderStats> SampleSenderStats(int id);

@@ -1,11 +1,13 @@
 #import "MacScreenCapture.h"
 #import "../../native/stream_size.h"
+#import "../../native/macos_capture_buffers.h"
 
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <WebRTC/WebRTC.h>
 #import <flutter_webrtc/FlutterWebRTCPlugin.h>
 #import <flutter_webrtc/LocalVideoTrack.h>
 #include <math.h>
+#include <os/log.h>
 #include <stdlib.h>
 
 enum { kTimingSamples = 512 };
@@ -39,13 +41,33 @@ static void AppendTiming(NSMutableString *log, NSString *label, CaptureTimingSam
   samples->count = 0;
 }
 
+static NSDictionary *SampleMetadata(CMSampleBufferRef sample) {
+  NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sample, false);
+  return attachments.firstObject;
+}
+
+static CMTime SampleDisplayTime(CMSampleBufferRef sample) {
+  NSDictionary *metadata = SampleMetadata(sample);
+  NSNumber *status = metadata[SCStreamFrameInfoStatus];
+  NSNumber *displayTime = metadata[SCStreamFrameInfoDisplayTime];
+  if (status != nil && (status.integerValue == SCFrameStatusComplete ||
+                        status.integerValue == SCFrameStatusStarted) &&
+      displayTime.unsignedLongLongValue > 0) {
+    return CMClockMakeHostTimeFromSystemUnits(displayTime.unsignedLongLongValue);
+  }
+  return kCMTimeInvalid;
+}
+
 @interface CaptureTimings : NSObject
-- (void)recordSample:(CMSampleBufferRef)sample arrival:(CMTime)arrival handoff:(CMTime)handoff;
+- (void)replacedPendingFrame;
+- (void)recordWidth:(size_t)width height:(size_t)height displayed:(CMTime)displayed
+            arrival:(CMTime)arrival handoff:(CMTime)handoff;
 @end
 
 @implementation CaptureTimings {
   CMTime _intervalStart;
   unsigned int _frameCount;
+  unsigned int _replacedCount;
   CaptureTimingSamples _displayToCallback;
   CaptureTimingSamples _callbackToWebRTC;
 }
@@ -57,44 +79,203 @@ static void AppendTiming(NSMutableString *log, NSString *label, CaptureTimingSam
   return self;
 }
 
-- (void)recordSample:(CMSampleBufferRef)sample arrival:(CMTime)arrival handoff:(CMTime)handoff {
+- (void)replacedPendingFrame {
+  _replacedCount++;
+}
+
+- (void)recordWidth:(size_t)width height:(size_t)height displayed:(CMTime)displayed
+            arrival:(CMTime)arrival handoff:(CMTime)handoff {
   _frameCount++;
-  NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(sample, false);
-  NSDictionary *metadata = attachments.firstObject;
-  NSNumber *status = metadata[SCStreamFrameInfoStatus];
-  NSNumber *displayTime = metadata[SCStreamFrameInfoDisplayTime];
-  if (status != nil && (status.integerValue == SCFrameStatusComplete ||
-                        status.integerValue == SCFrameStatusStarted) &&
-      displayTime.unsignedLongLongValue > 0) {
-    CMTime displayed = CMClockMakeHostTimeFromSystemUnits(displayTime.unsignedLongLongValue);
-    AddTiming(&_displayToCallback, displayed, arrival);
-  }
+  AddTiming(&_displayToCallback, displayed, arrival);
   AddTiming(&_callbackToWebRTC, arrival, handoff);
 
   double elapsed = CMTimeGetSeconds(CMTimeSubtract(handoff, _intervalStart));
   if (elapsed >= 6) {
-    CVPixelBufferRef image = CMSampleBufferGetImageBuffer(sample);
     NSMutableString *log = [NSMutableString stringWithFormat:
-        @"Aedux macOS capture %zux%zu capture_fps=%.1f",
-        CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image),
-        _frameCount / elapsed];
+        @"Aedux macOS capture %zux%zu capture_fps=%.1f replaced_frames=%u",
+        width, height, _frameCount / elapsed, _replacedCount];
     AppendTiming(log, @"display_to_callback", &_displayToCallback);
     AppendTiming(log, @"callback_to_webrtc", &_callbackToWebRTC);
-    NSLog(@"%@", log);
+    os_log(OS_LOG_DEFAULT, "%{public}@", log);
     _intervalStart = handoff;
     _frameCount = 0;
+    _replacedCount = 0;
   }
 }
 
 @end
 
+@interface CaptureDelivery : NSObject
+@property(atomic, strong) SCStreamConfiguration *configuration;
+@property(atomic) BOOL active;
+- (instancetype)initWithSource:(RTCVideoSource *)source
+                         queue:(dispatch_queue_t)queue
+                detachSurfaces:(BOOL)detachSurfaces
+                   diagnostics:(BOOL)diagnostics;
+- (void)submitSample:(CMSampleBufferRef)sample;
+@end
+
+@implementation CaptureDelivery {
+  RTCVideoCapturer *_capturer;
+  dispatch_queue_t _queue;
+  CaptureTimings *_timings;
+  BOOL _detachSurfaces;
+  CVPixelBufferPoolRef _pool;
+  NSDictionary *_poolLimit;
+  size_t _width;
+  size_t _height;
+  CMSampleBufferRef _pending;
+  CMTime _pendingArrival;
+  BOOL _retryScheduled;
+}
+
+- (instancetype)initWithSource:(RTCVideoSource *)source
+                         queue:(dispatch_queue_t)queue
+                detachSurfaces:(BOOL)detachSurfaces
+                   diagnostics:(BOOL)diagnostics {
+  if ((self = [super init])) {
+    _capturer = [[RTCVideoCapturer alloc] initWithDelegate:source];
+    _queue = queue;
+    _detachSurfaces = detachSurfaces;
+    _timings = diagnostics ? [[CaptureTimings alloc] init] : nil;
+    _poolLimit = @{(__bridge NSString *)kCVPixelBufferPoolAllocationThresholdKey: @4};
+    _active = YES;
+  }
+  return self;
+}
+
+- (void)dealloc {
+  if (_pending != NULL) CFRelease(_pending);
+  if (_pool != NULL) CVPixelBufferPoolRelease(_pool);
+}
+
+- (CVReturn)copyImage:(CVPixelBufferRef)image into:(CVPixelBufferRef *)copy {
+  size_t width = CVPixelBufferGetWidth(image);
+  size_t height = CVPixelBufferGetHeight(image);
+  if (_pool == NULL || _width != width || _height != height) {
+    if (_pool != NULL) CVPixelBufferPoolRelease(_pool);
+    _pool = NULL;
+    NSDictionary *attributes = @{
+      (__bridge NSString *)kCVPixelBufferWidthKey: @(width),
+      (__bridge NSString *)kCVPixelBufferHeightKey: @(height),
+      (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
+      (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{},
+    };
+    CVReturn status = CVPixelBufferPoolCreate(
+        kCFAllocatorDefault, NULL, (__bridge CFDictionaryRef)attributes, &_pool);
+    if (status != kCVReturnSuccess) return status;
+    _width = width;
+    _height = height;
+  }
+  CVPixelBufferRef destination = NULL;
+  CVReturn status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+      kCFAllocatorDefault, _pool, (__bridge CFDictionaryRef)_poolLimit, &destination);
+  if (status != kCVReturnSuccess) return status;
+  status = AeduxCopyNV12(image, destination);
+  if (status == kCVReturnSuccess) {
+    *copy = destination;
+  } else {
+    CVPixelBufferRelease(destination);
+  }
+  return status;
+}
+
+- (BOOL)matchesConfiguration:(CVPixelBufferRef)image {
+  SCStreamConfiguration *configuration = self.configuration;
+  return image != NULL && CVPixelBufferGetWidth(image) == configuration.width &&
+      CVPixelBufferGetHeight(image) == configuration.height;
+}
+
+- (void)submitSample:(CMSampleBufferRef)sample {
+  CMTime arrival = _timings == nil ? kCMTimeInvalid : CMClockGetTime(CMClockGetHostTimeClock());
+  if (!self.active || !CMSampleBufferIsValid(sample) ||
+      !CMTIME_IS_NUMERIC(CMSampleBufferGetPresentationTimeStamp(sample)) ||
+      ![self matchesConfiguration:CMSampleBufferGetImageBuffer(sample)]) return;
+
+  NSNumber *status = SampleMetadata(sample)[SCStreamFrameInfoStatus];
+  if (status != nil && (status.integerValue == SCFrameStatusIdle ||
+                        status.integerValue == SCFrameStatusSuspended ||
+                        status.integerValue == SCFrameStatusStopped)) return;
+
+  if (_pending != NULL) {
+    CFRelease(_pending);
+    [_timings replacedPendingFrame];
+  }
+  _pending = (CMSampleBufferRef)CFRetain(sample);
+  _pendingArrival = arrival;
+  [self deliverPending];
+}
+
+- (void)deliverPending {
+  @autoreleasepool {
+    if (_pending == NULL) return;
+    CMSampleBufferRef sample = _pending;
+    CVPixelBufferRef image = CMSampleBufferGetImageBuffer(sample);
+    if (!self.active || ![self matchesConfiguration:image]) {
+      _pending = NULL;
+      CFRelease(sample);
+      return;
+    }
+    CVPixelBufferRef copy = NULL;
+    if (_detachSurfaces) {
+      CVReturn status = [self copyImage:image into:&copy];
+      if (status == kCVReturnWouldExceedAllocationThreshold) {
+        [self retryPending];
+        return;
+      }
+      if (status != kCVReturnSuccess) {
+        _pending = NULL;
+        CFRelease(sample);
+        return;
+      }
+    }
+
+    // In Extend, WebRTC owns a copy and cannot hold onto a ScreenCaptureKit surface.
+    _pending = NULL;
+    CMTime timestamp = CMSampleBufferGetPresentationTimeStamp(sample);
+    CVPixelBufferRef frameImage = copy != NULL ? copy : image;
+    size_t width = CVPixelBufferGetWidth(frameImage);
+    size_t height = CVPixelBufferGetHeight(frameImage);
+    RTCCVPixelBuffer *buffer = [[RTCCVPixelBuffer alloc] initWithPixelBuffer:frameImage];
+    if (copy != NULL) CVPixelBufferRelease(copy);
+    CMTime displayed = _timings == nil ? kCMTimeInvalid : SampleDisplayTime(sample);
+    CFRelease(sample);
+    RTCVideoFrame *frame = [[RTCVideoFrame alloc] initWithBuffer:buffer
+                                                       rotation:RTCVideoRotation_0
+                                                    timeStampNs:CMTimeConvertScale(
+                                                        timestamp, NSEC_PER_SEC,
+                                                        kCMTimeRoundingMethod_Default).value];
+    if (!self.active || ![self matchesConfiguration:frameImage]) return;
+    [_capturer.delegate capturer:_capturer didCaptureVideoFrame:frame];
+    if (_timings != nil) {
+      [_timings recordWidth:width
+                     height:height
+                  displayed:displayed
+                    arrival:_pendingArrival
+                    handoff:CMClockGetTime(CMClockGetHostTimeClock())];
+    }
+  }
+}
+
+- (void)retryPending {
+  if (_retryScheduled) return;
+  _retryScheduled = YES;
+  __weak CaptureDelivery *weakDelivery = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC), _queue, ^{
+    CaptureDelivery *delivery = weakDelivery;
+    if (delivery != nil) {
+      delivery->_retryScheduled = NO;
+      [delivery deliverPending];
+    }
+  });
+}
+@end
+
 @interface MacScreenCapture () <SCStreamOutput>
 @property(atomic, strong) SCStream *stream;
-@property(atomic, strong) SCStreamConfiguration *configuration;
 @property(nonatomic) AeduxFrameSize sourceSize;
 @property(nonatomic, copy) FlutterResult resolutionResult;
-@property(atomic, strong) CaptureTimings *timings;
-@property(nonatomic, strong) RTCVideoCapturer *capturer;
+@property(atomic, strong) CaptureDelivery *delivery;
 @property(nonatomic, strong) RTCVideoSource *source;
 @end
 
@@ -180,7 +361,6 @@ static FlutterError *ResolutionError(NSString *message) {
       }
       RTCVideoSource *source = [plugin.peerConnectionFactory videoSourceForScreenCast:YES];
       self.source = source;
-      self.capturer = [[RTCVideoCapturer alloc] initWithDelegate:source];
       SCStreamConfiguration *configuration = CaptureConfiguration(
           captureSize, CMTimeMake(1, frameRate));
 
@@ -188,29 +368,33 @@ static FlutterError *ResolutionError(NSString *message) {
                                            configuration:configuration
                                                 delegate:nil];
       NSError *outputError = nil;
-      dispatch_queue_t queue = dispatch_queue_create("aedux.screen.capture", DISPATCH_QUEUE_SERIAL);
+      dispatch_queue_attr_t queueAttributes = dispatch_queue_attr_make_with_autorelease_frequency(
+          DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
+      dispatch_queue_t queue = dispatch_queue_create("aedux.screen.capture", queueAttributes);
       if (![stream addStreamOutput:self type:SCStreamOutputTypeScreen
            sampleHandlerQueue:queue error:&outputError]) {
         self.source = nil;
-        self.capturer = nil;
         result([FlutterError errorWithCode:@"capture_output"
                                    message:@"Could not initialize ScreenCaptureKit."
                                    details:nil]);
         return;
       }
 
-      self.configuration = configuration;
       self.sourceSize = nativeSize;
-      self.timings = diagnostics ? [[CaptureTimings alloc] init] : nil;
+      CaptureDelivery *delivery = [[CaptureDelivery alloc]
+          initWithSource:source queue:queue
+          detachSurfaces:!CGSizeEqualToSize(sourceSize, CGSizeZero)
+          diagnostics:diagnostics];
+      delivery.configuration = configuration;
+      self.delivery = delivery;
       self.stream = stream;
       [stream startCaptureWithCompletionHandler:^(NSError *startError) {
         dispatch_async(dispatch_get_main_queue(), ^{
           if (startError != nil) {
             self.stream = nil;
-            self.configuration = nil;
-            self.timings = nil;
+            delivery.active = NO;
+            self.delivery = nil;
             self.source = nil;
-            self.capturer = nil;
             result([FlutterError errorWithCode:@"capture_start"
                                        message:@"Could not start ScreenCaptureKit."
                                        details:nil]);
@@ -230,7 +414,8 @@ static FlutterError *ResolutionError(NSString *message) {
 
 - (void)setResolution:(int)resolution result:(FlutterResult)result {
   SCStream *stream = self.stream;
-  SCStreamConfiguration *current = self.configuration;
+  CaptureDelivery *delivery = self.delivery;
+  SCStreamConfiguration *current = delivery.configuration;
   if (stream == nil || current == nil || self.resolutionResult != nil ||
       !AeduxValidResolution(resolution)) {
     result(ResolutionError(@"The stream resolution could not be changed."));
@@ -252,7 +437,7 @@ static FlutterError *ResolutionError(NSString *message) {
       if (error != nil) {
         completion(ResolutionError(@"ScreenCaptureKit could not change the stream resolution."));
       } else {
-        self.configuration = next;
+        delivery.configuration = next;
         completion(nil);
       }
     });
@@ -266,6 +451,7 @@ static FlutterError *ResolutionError(NSString *message) {
     return;
   }
 
+  self.delivery.active = NO;
   FlutterResult pending = self.resolutionResult;
   self.resolutionResult = nil;
   if (pending != nil) pending(ResolutionError(@"The capture session ended."));
@@ -273,9 +459,7 @@ static FlutterError *ResolutionError(NSString *message) {
   [stream stopCaptureWithCompletionHandler:^(__unused NSError *error) {
     dispatch_async(dispatch_get_main_queue(), ^{
       self.stream = nil;
-      self.configuration = nil;
-      self.timings = nil;
-      self.capturer = nil;
+      self.delivery = nil;
       self.source = nil;
       result(nil);
     });
@@ -284,26 +468,8 @@ static FlutterError *ResolutionError(NSString *message) {
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample
         ofType:(SCStreamOutputType)type {
-  CaptureTimings *timings = self.timings;
-  CMClockRef clock = timings == nil ? NULL : CMClockGetHostTimeClock();
-  CMTime arrival = clock == NULL ? kCMTimeInvalid : CMClockGetTime(clock);
-  if (stream != self.stream || type != SCStreamOutputTypeScreen ||
-      !CMSampleBufferIsValid(sample)) return;
-  CVPixelBufferRef image = CMSampleBufferGetImageBuffer(sample);
-  SCStreamConfiguration *configuration = self.configuration;
-  if (image == nil || CVPixelBufferGetWidth(image) != configuration.width ||
-      CVPixelBufferGetHeight(image) != configuration.height) return;
-  CMTime timestamp = CMSampleBufferGetPresentationTimeStamp(sample);
-  if (!CMTIME_IS_NUMERIC(timestamp)) return;
-  RTCVideoCapturer *capturer = self.capturer;
-  if (capturer == nil) return;
-
-  RTCCVPixelBuffer *buffer = [[RTCCVPixelBuffer alloc] initWithPixelBuffer:image];
-  RTCVideoFrame *frame = [[RTCVideoFrame alloc] initWithBuffer:buffer
-                                                     rotation:RTCVideoRotation_0
-                                                  timeStampNs:(int64_t)(CMTimeGetSeconds(timestamp) * 1e9)];
-  [capturer.delegate capturer:capturer didCaptureVideoFrame:frame];
-  if (clock != NULL) [timings recordSample:sample arrival:arrival handoff:CMClockGetTime(clock)];
+  if (stream != self.stream || type != SCStreamOutputTypeScreen) return;
+  [self.delivery submitSample:sample];
 }
 
 @end

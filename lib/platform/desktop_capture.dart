@@ -209,7 +209,7 @@ const _displayBridgeUnavailable = LinkException(
 );
 
 abstract interface class CapturedDesktop {
-  Future<HostPeer> connect(String offer);
+  Future<HostPeer> connect(String offer, {RelayCredentials? relay});
   Future<void> setResolution(StreamResolution resolution);
   Future<void> close();
 }
@@ -227,8 +227,11 @@ class _WindowsDesktop implements CapturedDesktop {
   bool _closed = false;
 
   @override
-  Future<HostPeer> connect(String offer) async {
-    final id = await _channel.invokeMethod<int>('answer', offer);
+  Future<HostPeer> connect(String offer, {RelayCredentials? relay}) async {
+    final id = await _channel.invokeMethod<int>(
+      'answer',
+      relay == null ? offer : {'offer': offer, 'relay': relay.toJson()},
+    );
     if (id == null) {
       throw const LinkException(
         'Windows could not create the video session.',
@@ -315,8 +318,8 @@ class _MacDesktop implements CapturedDesktop {
   final Future<void> Function()? removeDisplay;
 
   @override
-  Future<HostPeer> connect(String offer) async {
-    final peer = await createLocalPeer();
+  Future<HostPeer> connect(String offer, {RelayCredentials? relay}) async {
+    final peer = await createLocalPeer(relay: relay);
     try {
       await peer.setRemoteDescription(RTCSessionDescription(offer, 'offer'));
       await peer.addTrack(stream.getVideoTracks().single, stream);

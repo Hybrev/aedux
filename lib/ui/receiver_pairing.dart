@@ -23,6 +23,7 @@ class _ReceiverPairingFormState extends State<ReceiverPairingForm> {
   );
   final _code = TextEditingController();
   final _name = TextEditingController(text: 'Android phone');
+  LinkTransport _transport = LinkTransport.lan;
   String? _nameError;
   String? _codeError;
 
@@ -46,7 +47,9 @@ class _ReceiverPairingFormState extends State<ReceiverPairingForm> {
 
     try {
       final invitation =
-          widget.invite ?? PairInvite.fromManual(_address.text, _code.text);
+          widget.invite ?? PairInvite.fromManual(
+            _address.text, _code.text, transport: _transport,
+          );
       if (widget.nearby case final nearby?) {
         if (!nearby.host.pin.startsWith(invitation.host.pin)) {
           throw const LinkException('The code belongs to a different computer.');
@@ -73,6 +76,15 @@ class _ReceiverPairingFormState extends State<ReceiverPairingForm> {
       ),
       const SizedBox(height: 24),
       if (widget.invite == null) ...[
+        if (widget.nearby == null)
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Use USB tethering'),
+            value: _transport == LinkTransport.usb,
+            onChanged: (enabled) => setState(() {
+              _transport = enabled == true ? LinkTransport.usb : LinkTransport.lan;
+            }),
+          ),
         _PairingField(
           controller: _address,
           label: 'Computer address',

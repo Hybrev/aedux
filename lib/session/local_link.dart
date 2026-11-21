@@ -10,6 +10,17 @@ import 'package:path_provider/path_provider.dart';
 
 const linkPort = 42617;
 const discoveryPort = 42618;
+const usbLinkPort = 42619;
+
+enum LinkTransport {
+  lan('Wi-Fi', linkPort),
+  usb('USB', usbLinkPort);
+
+  const LinkTransport(this.label, this.port);
+  final String label;
+  final int port;
+}
+
 const leaseWindow = Duration(seconds: 45);
 const _probe = 'aedux-discover/1';
 const _maxMessageBytes = 256 * 1024;
@@ -72,7 +83,7 @@ Future<Json> readJson(Stream<List<int>> stream) async {
 }
 
 class HostAddress {
-  HostAddress(this.address, this.pin) {
+  HostAddress(this.address, this.pin, {this.transport = LinkTransport.lan}) {
     if (InternetAddress.tryParse(address)?.type != InternetAddressType.IPv4 ||
         !RegExp(r'^(?:[a-f0-9]{16}|[a-f0-9]{64})$').hasMatch(pin)) {
       throw const LinkException('Check the computer address and pairing code.');
@@ -81,6 +92,7 @@ class HostAddress {
 
   final String address;
   final String pin;
+  final LinkTransport transport;
 }
 
 class PairInvite {
@@ -97,7 +109,11 @@ class PairInvite {
     scheme: 'aedux',
     host: host.address,
     path: '/pair',
-    queryParameters: {'fingerprint': host.pin, 'code': code},
+    queryParameters: {
+      'fingerprint': host.pin,
+      'code': code,
+      if (host.transport == LinkTransport.usb) 'transport': 'usb',
+    },
   ).toString();
 
   String get manualCode {
@@ -111,18 +127,30 @@ class PairInvite {
     if (uri == null ||
         uri.scheme != 'aedux' ||
         uri.path != '/pair' ||
-        uri.queryParameters['fingerprint']?.length != 64) {
+        uri.queryParameters['fingerprint']?.length != 64 ||
+        (uri.queryParameters['transport'] != null &&
+            uri.queryParameters['transport'] != 'usb')) {
       throw const LinkException(
         'Scan the pairing QR code shown on the computer.',
       );
     }
     return PairInvite(
-      HostAddress(uri.host, uri.queryParameters['fingerprint']!),
+      HostAddress(
+        uri.host,
+        uri.queryParameters['fingerprint']!,
+        transport: uri.queryParameters['transport'] == 'usb'
+            ? LinkTransport.usb
+            : LinkTransport.lan,
+      ),
       uri.queryParameters['code'] ?? '',
     );
   }
 
-  factory PairInvite.fromManual(String address, String code) {
+  factory PairInvite.fromManual(
+    String address,
+    String code, {
+    LinkTransport transport = LinkTransport.lan,
+  }) {
     final compact = code.replaceAll(RegExp(r'[-\s]'), '').toLowerCase();
     if (compact.length != 22) {
       throw const LinkException(
@@ -130,7 +158,11 @@ class PairInvite {
       );
     }
     return PairInvite(
-      HostAddress(address.trim(), compact.substring(0, 16)),
+      HostAddress(
+        address.trim(),
+        compact.substring(0, 16),
+        transport: transport,
+      ),
       compact.substring(16),
     );
   }
@@ -212,7 +244,7 @@ class HostIdentity {
 }
 
 class LocalClient {
-  LocalClient(this.host, {this.port = linkPort}) {
+  LocalClient(this.host, {int? port}) : port = port ?? host.transport.port {
     _client = HttpClient(context: SecurityContext(withTrustedRoots: false))
       ..connectionTimeout = const Duration(seconds: 4)
       ..findProxy = ((_) => 'DIRECT')
@@ -261,7 +293,10 @@ class LocalClient {
         'Could not verify the computer. Check the pairing code.',
       );
     } on SocketException {
-      throw const LinkException('Could not reach the computer on Wi-Fi.', 503);
+      throw LinkException(
+        'Could not reach the computer over ${host.transport.label}.',
+        503,
+      );
     } on TimeoutException {
       throw const LinkException('The computer did not respond in time.', 503);
     } on HttpException {

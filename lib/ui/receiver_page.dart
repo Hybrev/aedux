@@ -45,6 +45,13 @@ class _ReceiverPageState extends State<ReceiverPage> {
     if (mounted && result != null) await _pair(invite: result.invite);
   }
 
+  Future<void> _updateUsbAddress() async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _UsbAddressDialog(receiver),
+    );
+  }
+
   void _disconnect() {
     if (receiver.state == ReceiverState.connected ||
         receiver.state == ReceiverState.reconnecting) {
@@ -58,7 +65,9 @@ class _ReceiverPageState extends State<ReceiverPage> {
     listenable: receiver,
     builder: (context, _) {
       if (receiver.viewing) {
-        return Viewer(receiver, onDisconnect: _disconnect);
+        return Viewer(
+          receiver, onDisconnect: _disconnect, onUpdateUsbAddress: _updateUsbAddress,
+        );
       }
       if (_sessionEnded) {
         return SetupPage(
@@ -212,6 +221,23 @@ class _ConnectionSettings extends StatelessWidget {
       spacing: 12,
       children: [
         Text(computer.name, style: Theme.of(context).textTheme.titleLarge),
+        if (computer.alternate != null)
+          InputDecorator(
+            decoration: const InputDecoration(labelText: 'Connection'),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<LinkTransport>(
+                isExpanded: true,
+                value: computer.host.transport,
+                onChanged: (transport) {
+                  if (transport != null) receiver.selectTransport(transport);
+                },
+                items: [
+                  for (final transport in LinkTransport.values)
+                    DropdownMenuItem(value: transport, child: Text(transport.label)),
+                ],
+              ),
+            ),
+          ),
         DisplayModePicker(
           mode: receiver.mode,
           canExtend: receiver.canExtend,
@@ -228,5 +254,58 @@ class _ConnectionSettings extends StatelessWidget {
         ),
       ],
     ),
+  );
+}
+
+class _UsbAddressDialog extends StatefulWidget {
+  const _UsbAddressDialog(this.receiver);
+
+  final ReceiverController receiver;
+
+  @override
+  State<_UsbAddressDialog> createState() => _UsbAddressDialogState();
+}
+
+class _UsbAddressDialogState extends State<_UsbAddressDialog> {
+  late final TextEditingController _address = TextEditingController(
+    text: widget.receiver.selected?.host.address,
+  );
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _address.dispose();
+    super.dispose();
+  }
+
+  Future<void> _apply() async {
+    if (_saving) return;
+    setState(() { _saving = true; _error = null; });
+    try {
+      await widget.receiver.updateUsbAddress(_address.text);
+      if (mounted) Navigator.pop(context);
+    } on LinkException catch (error) {
+      if (mounted) setState(() { _error = error.message; _saving = false; });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Update USB address'),
+    content: TextField(
+      controller: _address,
+      enabled: !_saving,
+      autofocus: true,
+      decoration: InputDecoration(
+        labelText: 'Address shown on the computer', errorText: _error,
+      ),
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      onSubmitted: (_) => _apply(),
+    ),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+      FilledButton(onPressed: _saving ? null : _apply, child: const Text('Reconnect')),
+    ],
   );
 }

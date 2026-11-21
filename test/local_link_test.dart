@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:aedux/platform/desktop_capture.dart';
+import 'package:aedux/platform/usb_tether.dart';
 import 'package:aedux/session/host_service.dart';
 import 'package:aedux/session/local_link.dart';
+import 'package:aedux/session/peer.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class TestCapture extends DesktopCapture {
@@ -32,6 +34,7 @@ class TestDesktop implements CapturedDesktop {
   int closedDisplays = 0;
   final resolutions = <StreamResolution>[];
   Future<void> Function()? applyResolution;
+  RelayCredentials? lastRelay;
 
   @override
   Future<void> setResolution(StreamResolution resolution) async {
@@ -40,8 +43,10 @@ class TestDesktop implements CapturedDesktop {
   }
 
   @override
-  Future<HostPeer> connect(String offer) async {
-    final answer = 'answer-${++openedPeers}';
+  Future<HostPeer> connect(String offer, {RelayCredentials? relay}) async {
+    lastRelay = relay;
+    openedPeers++;
+    final answer = relay == null ? 'answer-$openedPeers' : offer;
     return HostPeer(answer, () async {
       closedPeers++;
     });
@@ -66,7 +71,161 @@ class ResolutionTestStore extends LocalStore {
   }
 }
 
+class TestUsbTether extends UsbTether {
+  @override
+  String? address = '192.168.42.20';
+  int generation = 0;
+  int released = 0;
+
+  @override
+  Future<UsbRelayLease> prepare() async {
+    final ip = address;
+    if (ip == null) throw const LinkException('Reconnect USB.', 503);
+    return UsbRelayLease(
+      const RelayCredentials(
+        'turn:127.0.0.1:1234?transport=udp',
+        'host',
+        'secret',
+      ),
+      RelayCredentials('turn:$ip:42619?transport=udp', 'receiver', 'secret'),
+      ip,
+      ++generation,
+    );
+  }
+
+  @override
+  bool isCurrent(UsbRelayLease lease) =>
+      lease.address == address && lease.generation == generation;
+
+  @override
+  Future<void> release(UsbRelayLease lease) async {
+    if (isCurrent(lease)) {
+      generation++;
+      released++;
+    }
+  }
+}
+
 void main() {
+  test(
+    'USB session resumes through a new tether address and rejects LAN fallback',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'aedux-usb-test-',
+      );
+      final store = LocalStore(directory);
+      addTearDown(() => directory.delete(recursive: true));
+      final identity = await HostIdentity.load(store);
+      final usb = TestUsbTether();
+      final capture = TestCapture();
+      final host = HostService(
+        store,
+        identity,
+        capture,
+        'Test computer',
+        usb: usb,
+      );
+      addTearDown(() async {
+        await host.shutdown();
+        host.dispose();
+      });
+      await host.start(loopbackOnly: true);
+      final lan = LocalClient(
+        HostAddress('127.0.0.1', identity.pin),
+        port: host.localPort,
+      );
+      final wired = LocalClient(
+        HostAddress('127.0.0.1', identity.pin, transport: LinkTransport.usb),
+        port: host.usbBackendPort,
+      );
+      addTearDown(lan.close);
+      addTearDown(wired.close);
+
+      await host.newCode(transport: LinkTransport.usb);
+      final invitation = host.invite(
+        usb.address,
+        transport: LinkTransport.usb,
+      )!;
+      expect(
+        PairInvite.fromQr(invitation.qr).host.transport,
+        LinkTransport.usb,
+      );
+      expect(
+        PairInvite.fromManual(
+          invitation.host.address,
+          invitation.manualCode,
+          transport: LinkTransport.usb,
+        ).host.transport,
+        LinkTransport.usb,
+      );
+      final pairing = {'code': invitation.code, 'name': 'Test phone'};
+      Matcher status(int code) =>
+          isA<LinkException>().having((e) => e.status, 'status', code);
+      await expectLater(lan.post('/pair/start', pairing), throwsA(status(403)));
+      final request = await wired.post('/pair/start', pairing);
+      await host.approve(true);
+      final token =
+          (await wired.post('/pair/status', request))['token'] as String;
+
+      final id = randomToken();
+      const origin = 'v=0\r\n';
+      String offer() =>
+          '${origin}a=candidate:1 1 udp 9 ${usb.address} 50000 typ relay\r\n';
+      Future<void> start({bool resume = false}) async {
+        final preparation = await wired.post('/session/prepare', {
+          'session': id,
+          'resume': resume,
+        }, token: token);
+        expect(preparation['relay'], isA<Map>());
+        final result = await wired.post('/session/start', {
+          'session': id,
+          'resume': resume,
+          'mode': 'extend',
+          'ticket': preparation['ticket'],
+          'offer': offer(),
+        }, token: token);
+        expect(result['answer'], offer());
+      }
+
+      await expectLater(
+        wired.post('/session/start', {
+          'session': id,
+          'mode': 'extend',
+          'offer': offer(),
+        }, token: token),
+        throwsA(status(409)),
+      );
+      await start();
+      expect(host.activeTransport, LinkTransport.usb);
+      expect(capture.desktop.lastRelay?.username, 'host');
+      usb.address = null;
+      await expectLater(
+        lan.post('/session/start', {
+          'session': id,
+          'resume': true,
+          'mode': 'extend',
+          'offer': 'sdp',
+        }, token: token),
+        throwsA(status(409)),
+      );
+      await expectLater(
+        wired.post('/session/prepare', {
+          'session': id,
+          'resume': true,
+        }, token: token),
+        throwsA(status(503)),
+      );
+      expect(host.activeMode, DisplayMode.extend);
+      usb.address = '192.168.43.30';
+      await start(resume: true);
+      expect(capture.starts, 1);
+      expect(capture.desktop.closedDisplays, 0);
+      await wired.post('/session/end', {'session': id}, token: token);
+      expect(capture.desktop.closedDisplays, 1);
+      expect(usb.released, 1);
+    },
+  );
+
   test('Host applies and remembers resolution across sessions', () async {
     final directory = await Directory.systemTemp.createTemp(
       'aedux-resolution-',

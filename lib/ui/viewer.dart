@@ -15,10 +15,13 @@ import 'viewer_window.dart';
 export 'display_panes.dart' show largestPane;
 
 class Viewer extends StatelessWidget {
-  const Viewer(this.receiver, {super.key, required this.onDisconnect});
+  const Viewer(this.receiver, {
+    super.key, required this.onDisconnect, this.onUpdateUsbAddress,
+  });
 
   final ReceiverController receiver;
   final VoidCallback onDisconnect;
+  final VoidCallback? onUpdateUsbAddress;
 
   @override
   Widget build(BuildContext context) {
@@ -32,6 +35,8 @@ class Viewer extends StatelessWidget {
         device: receiver.selected?.name ?? 'Computer',
         mode: receiver.mode,
         state: receiver.state,
+        transport: receiver.transport,
+        onUpdateUsbAddress: onUpdateUsbAddress,
         error: receiver.message,
         onRetry: receiver.connect,
         onDisconnect: onDisconnect,
@@ -57,6 +62,8 @@ class SessionViewer extends StatefulWidget {
     required this.onDisconnect,
     this.stream,
     this.error,
+    this.transport = LinkTransport.lan,
+    this.onUpdateUsbAddress,
   });
 
   final String device;
@@ -66,6 +73,8 @@ class SessionViewer extends StatefulWidget {
   final VoidCallback onDisconnect;
   final Widget? stream;
   final String? error;
+  final LinkTransport transport;
+  final VoidCallback? onUpdateUsbAddress;
 
   @override
   State<SessionViewer> createState() => _SessionViewerState();
@@ -114,6 +123,12 @@ class _SessionViewerState extends State<SessionViewer> {
       _transferPanelFocus(_closePanelFocus, _openPanelFocus);
       _transferPanelFocus(_endFocus, _openPanelFocus);
       _enterImmersive();
+    }
+    if (widget.transport == LinkTransport.usb &&
+        widget.state == ReceiverState.reconnecting &&
+        oldWidget.state != ReceiverState.reconnecting) {
+      _panelVisible = true;
+      _transferPanelFocus(_openPanelFocus, _closePanelFocus);
     }
     if (widget.state == ReceiverState.failed &&
         oldWidget.state != ReceiverState.failed) {
@@ -177,11 +192,13 @@ class _SessionViewerState extends State<SessionViewer> {
         ? 'Extended desktop'
         : 'Mirrored desktop';
     final metadata = widget.state == ReceiverState.connected
-        ? '$content · Wi-Fi'
-        : '${widget.device} · $content · Wi-Fi';
+        ? '$content · ${widget.transport.label}'
+        : '${widget.device} · $content · ${widget.transport.label}';
     final stageMessage = switch (widget.state) {
       ReceiverState.connecting => 'Opening the display…',
-      ReceiverState.reconnecting => 'Trying to restore the stream',
+      ReceiverState.reconnecting => widget.transport == LinkTransport.usb
+          ? 'Reconnect the USB cable to restore the stream.'
+          : 'Trying to restore the stream',
       ReceiverState.failed =>
         widget.error == null || widget.error == 'Connection lost.'
             ? 'Could not restore screen sharing. Try reconnecting.'
@@ -245,6 +262,14 @@ class _SessionViewerState extends State<SessionViewer> {
               child: const Text('Retry'),
             ),
           if (failed) const Divider(),
+          if (widget.transport == LinkTransport.usb &&
+              widget.state == ReceiverState.reconnecting &&
+              widget.onUpdateUsbAddress != null)
+            CloudButton(
+              variant: CloudButtonVariant.viewerSecondary,
+              onPressed: widget.onUpdateUsbAddress,
+              child: const Text('Update USB address'),
+            ),
           CloudButton(
             key: const ValueKey('end-session'),
             variant: failed ? CloudButtonVariant.viewerSecondary : CloudButtonVariant.viewer,

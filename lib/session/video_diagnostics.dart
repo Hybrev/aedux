@@ -11,7 +11,7 @@ const captureFrameRate =
     : 60;
 
 class VideoDiagnostics {
-  VideoDiagnostics(this._readStats, {required bool outbound})
+  VideoDiagnostics(this._readStats, {required bool outbound, this.usb = false})
     : _type = outbound ? 'outbound-rtp' : 'inbound-rtp',
       _label = outbound ? 'sender' : 'receiver' {
     _timer = Timer.periodic(
@@ -23,6 +23,8 @@ class VideoDiagnostics {
   final Future<List<StatsReport>> Function() _readStats;
   final String _type;
   final String _label;
+  final bool usb;
+  String? _selectedPair;
   late final Timer _timer;
   Map<String, StatsReport> _previous = {};
   bool _sampling = false;
@@ -33,6 +35,7 @@ class VideoDiagnostics {
     try {
       final reports = await _readStats();
       if (!_timer.isActive) return;
+      if (usb) _logUsbPair(reports);
       final current = <String, StatsReport>{};
       for (final report in reports) {
         final values = report.values;
@@ -51,6 +54,25 @@ class VideoDiagnostics {
       // Stats can become unavailable while the peer is closing.
     } finally {
       _sampling = false;
+    }
+  }
+
+  void _logUsbPair(List<StatsReport> reports) {
+    final byId = {for (final report in reports) report.id: report};
+    for (final report in reports) {
+      if (report.type != 'transport') continue;
+      final id = report.values['selectedCandidatePairId'];
+      if (id == _selectedPair || id is! String) continue;
+      final pair = byId[id]?.values;
+      final local = byId[pair?['localCandidateId']]?.values;
+      final remote = byId[pair?['remoteCandidateId']]?.values;
+      if (local == null || remote == null) continue;
+      _selectedPair = id;
+      debugPrint(
+        'Aedux USB: ICE local=${local['candidateType']} '
+        'remote=${remote['candidateType']} '
+        'relay_protocol=${local['relayProtocol'] ?? local['protocol']}',
+      );
     }
   }
 

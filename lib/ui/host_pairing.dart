@@ -7,9 +7,12 @@ import '../session/local_link.dart';
 import 'shared.dart';
 
 class HostPairingDialog extends StatefulWidget {
-  const HostPairingDialog({super.key, required this.host});
+  const HostPairingDialog({
+    super.key, required this.host, this.transport = LinkTransport.lan,
+  });
 
   final HostService host;
+  final LinkTransport transport;
 
   @override
   State<HostPairingDialog> createState() => _HostPairingDialogState();
@@ -26,7 +29,11 @@ class _HostPairingDialogState extends State<HostPairingDialog> {
   @override
   void initState() {
     super.initState();
-    _hadCode = widget.host.code != null || widget.host.pairing != null;
+    _hadCode = widget.host.pairing != null || widget.host.invite(
+      widget.transport == LinkTransport.usb
+          ? widget.host.usb.address : widget.host.addresses.firstOrNull,
+      transport: widget.transport,
+    ) != null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !_hadCode && widget.host.pairing == null) _generate();
     });
@@ -40,7 +47,7 @@ class _HostPairingDialogState extends State<HostPairingDialog> {
       _generationError = null;
     });
     try {
-      await widget.host.newCode();
+      await widget.host.newCode(transport: widget.transport);
     } catch (_) {
       if (mounted) {
         setState(() => _generationError = 'Could not generate a pairing code.');
@@ -60,10 +67,11 @@ class _HostPairingDialogState extends State<HostPairingDialog> {
     listenable: widget.host,
     builder: (context, _) {
       final host = widget.host;
-      final address = host.addresses.contains(_address)
-          ? _address
-          : host.addresses.firstOrNull;
-      final invite = host.invite(address);
+      final wired = widget.transport == LinkTransport.usb;
+      final address = wired
+          ? host.usb.address
+          : (host.addresses.contains(_address) ? _address : host.addresses.firstOrNull);
+      final invite = host.invite(address, transport: widget.transport);
       final request = host.pairing;
       final awaitingApproval =
           request != null && request.token == null && !request.denied;
@@ -71,7 +79,7 @@ class _HostPairingDialogState extends State<HostPairingDialog> {
           ? 'Pair with ${request.name}?'
           : _manual
           ? 'Use a pairing code'
-          : 'Pair a phone';
+          : (wired ? 'Pair over USB' : 'Pair a phone');
       final content = <Widget>[
         if (awaitingApproval)
           HostApproval(
@@ -91,7 +99,7 @@ class _HostPairingDialogState extends State<HostPairingDialog> {
             },
           )
         else if (invite != null) ...[
-          if (host.addresses.length > 1)
+          if (!wired && host.addresses.length > 1)
             InputDecorator(
               decoration: const InputDecoration(labelText: 'Computer address'),
               child: DropdownButtonHideUnderline(
@@ -107,6 +115,8 @@ class _HostPairingDialogState extends State<HostPairingDialog> {
               ),
             ),
           _PairingCode(invite: invite, manual: _manual),
+          if (wired && _manual)
+            const Text('On the phone, select USB tethering when entering the code.'),
           CloudButton(
             variant: CloudButtonVariant.secondary,
             onPressed: () => setState(() => _manual = !_manual),

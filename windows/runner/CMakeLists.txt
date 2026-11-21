@@ -9,6 +9,7 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "display_bridge.cpp"
   "windows_capture.cpp"
+  "usb_adapters.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
@@ -39,8 +40,31 @@ set(AEDUX_LIBWEBRTC "${FLUTTER_MANAGED_DIR}/ephemeral/.plugin_symlinks/flutter_w
 target_include_directories(${BINARY_NAME} PRIVATE "${AEDUX_LIBWEBRTC}/include")
 target_link_libraries(${BINARY_NAME} PRIVATE
   "${AEDUX_LIBWEBRTC}/lib/libwebrtc.dll.lib"
-  "dwmapi.lib" "setupapi.lib" "d3d11.lib" "windowsapp.lib")
+  "iphlpapi.lib" "ws2_32.lib" "cfgmgr32.lib" "dwmapi.lib" "setupapi.lib" "d3d11.lib" "windowsapp.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
+
+find_program(AEDUX_GO_EXECUTABLE NAMES go)
+if(NOT AEDUX_GO_EXECUTABLE)
+  message(FATAL_ERROR "Install Go 1.23+ to build the Aedux USB relay.")
+endif()
+set(AEDUX_GO_ARCH amd64)
+if(CMAKE_GENERATOR_PLATFORM MATCHES "^[Aa][Rr][Mm]64$" OR
+   CMAKE_SYSTEM_PROCESSOR MATCHES "^[Aa][Rr][Mm]64$|^aarch64$")
+  set(AEDUX_GO_ARCH arm64)
+endif()
+set(AEDUX_RELAY_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../native/usb_relay")
+set(AEDUX_RELAY_BINARY "${CMAKE_CURRENT_BINARY_DIR}/aedux-usb-relay.exe")
+file(GLOB AEDUX_RELAY_SOURCES CONFIGURE_DEPENDS "${AEDUX_RELAY_SOURCE}/*.go")
+add_custom_command(
+  OUTPUT "${AEDUX_RELAY_BINARY}"
+  COMMAND ${CMAKE_COMMAND} -E env GOOS=windows GOARCH=${AEDUX_GO_ARCH} CGO_ENABLED=0
+          "${AEDUX_GO_EXECUTABLE}" build -trimpath -buildvcs=false
+          "-ldflags=-H=windowsgui" -o "${AEDUX_RELAY_BINARY}" .
+  DEPENDS ${AEDUX_RELAY_SOURCES} "${AEDUX_RELAY_SOURCE}/go.mod" "${AEDUX_RELAY_SOURCE}/go.sum"
+  WORKING_DIRECTORY "${AEDUX_RELAY_SOURCE}"
+  VERBATIM)
+add_custom_target(aedux_usb_relay ALL DEPENDS "${AEDUX_RELAY_BINARY}")
+add_dependencies(${BINARY_NAME} aedux_usb_relay)

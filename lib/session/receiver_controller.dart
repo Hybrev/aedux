@@ -10,23 +10,54 @@ import 'video_diagnostics.dart';
 enum ReceiverState { idle, connecting, connected, reconnecting, failed }
 
 class PairedHost {
-  PairedHost(this.host, this.name, this.token);
+  PairedHost(this.host, this.name, this.token, {this.alternate});
 
-  factory PairedHost.fromJson(Json data) => PairedHost(
-    HostAddress(field(data, 'address'), field(data, 'pin')),
-    field(data, 'name'),
-    field(data, 'token'),
-  );
+  factory PairedHost.fromJson(Json data) {
+    final pin = field(data, 'pin');
+    final transport = data['transport'] == 'usb'
+        ? LinkTransport.usb
+        : LinkTransport.lan;
+    final alternate = data['alternateAddress'];
+    return PairedHost(
+      HostAddress(field(data, 'address'), pin, transport: transport),
+      field(data, 'name'),
+      field(data, 'token'),
+      alternate: alternate is String
+          ? HostAddress(
+              alternate,
+              pin,
+              transport: transport == LinkTransport.usb
+                  ? LinkTransport.lan
+                  : LinkTransport.usb,
+            )
+          : null,
+    );
+  }
 
   final HostAddress host;
+  final HostAddress? alternate;
   final String name;
   final String token;
+
+  HostAddress? addressFor(LinkTransport transport) =>
+      host.transport == transport ? host : alternate;
+
+  PairedHost withAddress(HostAddress address, {bool prefer = false}) {
+    if (host.transport == address.transport) {
+      return PairedHost(address, name, token, alternate: alternate);
+    }
+    return prefer
+        ? PairedHost(address, name, token, alternate: host)
+        : PairedHost(host, name, token, alternate: address);
+  }
 
   Json toJson() => {
     'address': host.address,
     'pin': host.pin,
     'name': name,
     'token': token,
+    if (host.transport == LinkTransport.usb) 'transport': 'usb',
+    if (alternate case final endpoint?) 'alternateAddress': endpoint.address,
   };
 }
 
@@ -58,6 +89,7 @@ class ReceiverController extends ChangeNotifier {
   bool _closed = false;
 
   bool get viewing => state != ReceiverState.idle;
+  LinkTransport get transport => selected?.host.transport ?? LinkTransport.lan;
 
   void _notify() {
     if (!_closed) notifyListeners();
@@ -88,10 +120,12 @@ class ReceiverController extends ChangeNotifier {
       var changed = false;
       for (final device in nearby) {
         final saved = known[device.host.pin];
-        if (saved != null && saved.host.address != device.host.address) {
-          final updated = PairedHost(device.host, saved.name, saved.token);
+        if (saved != null &&
+            saved.addressFor(LinkTransport.lan)?.address !=
+                device.host.address) {
+          final updated = saved.withAddress(device.host);
           known[device.host.pin] = updated;
-          if (selected == saved) selected = updated;
+          if (!viewing && selected == saved) selected = updated;
           changed = true;
         }
       }
@@ -121,6 +155,67 @@ class ReceiverController extends ChangeNotifier {
       if (generation == _selectionGeneration) message = failure.message;
     } finally {
       client.close();
+      _notify();
+    }
+  }
+
+  Future<void> selectTransport(LinkTransport transport) async {
+    final host = selected;
+    final endpoint = host?.addressFor(transport);
+    if (host == null ||
+        endpoint == null ||
+        host.host.transport == transport ||
+        viewing) {
+      return;
+    }
+    final updated = host.withAddress(endpoint, prefer: true);
+    known[updated.host.pin] = updated;
+    await select(updated);
+    try {
+      await _save();
+    } catch (_) {
+      message = 'Could not save the connection preference.';
+      _notify();
+    }
+  }
+
+  Future<void> updateUsbAddress(String address) async {
+    final host = selected;
+    final generation = _connectionGeneration;
+    if (host == null ||
+        host.host.transport != LinkTransport.usb ||
+        state != ReceiverState.reconnecting) {
+      return;
+    }
+    final endpoint = HostAddress(
+      address.trim(),
+      host.host.pin,
+      transport: LinkTransport.usb,
+    );
+    final client = LocalClient(endpoint);
+    try {
+      await client.post(
+        '/capabilities',
+        {},
+        token: host.token,
+        timeout: const Duration(seconds: 3),
+      );
+    } finally {
+      client.close();
+    }
+    if (_closed ||
+        generation != _connectionGeneration ||
+        selected?.host.pin != host.host.pin) {
+      return;
+    }
+    final updated = host.withAddress(endpoint);
+    known[updated.host.pin] = updated;
+    selected = updated;
+    _notify();
+    try {
+      await _save();
+    } catch (_) {
+      message = 'Reconnecting. Could not save the new USB address.';
       _notify();
     }
   }
@@ -157,10 +252,22 @@ class ReceiverController extends ChangeNotifier {
           if (pin == null) {
             throw const LinkException('Could not verify the computer.');
           }
+          final endpoint = HostAddress(
+            invite.host.address,
+            pin,
+            transport: invite.host.transport,
+          );
+          final prior = known[pin];
+          final alternate = prior?.addressFor(
+            endpoint.transport == LinkTransport.usb
+                ? LinkTransport.lan
+                : LinkTransport.usb,
+          );
           final host = PairedHost(
-            HostAddress(invite.host.address, pin),
+            endpoint,
             field(response, 'name'),
             field(response, 'token'),
+            alternate: alternate,
           );
           known[pin] = host;
           await _save();
@@ -259,12 +366,36 @@ class ReceiverController extends ChangeNotifier {
     int generation, {
     required bool resume,
   }) async {
-    final candidate = await createLocalPeer();
+    RTCPeerConnection? candidate;
     final client = LocalClient(host.host);
     final prior = _peer;
     var replaced = false;
     try {
-      final transceiver = await candidate.addTransceiver(
+      RelayCredentials? relay;
+      String? ticket;
+      if (host.host.transport == LinkTransport.usb) {
+        final prepared = await client.post(
+          '/session/prepare',
+          {'session': id, 'resume': resume},
+          token: host.token,
+          timeout: const Duration(seconds: 5),
+        );
+        relay = RelayCredentials.fromJson(prepared['relay'] as Json);
+        if (relay.url !=
+            'turn:${host.host.address}:$usbLinkPort?transport=udp') {
+          throw const LinkException(
+            'The computer returned an invalid USB relay.',
+            503,
+          );
+        }
+        ticket = field(prepared, 'ticket');
+        if (generation != _connectionGeneration) {
+          await _closeRemote(host, id);
+          return;
+        }
+      }
+      final next = candidate = await createLocalPeer(relay: relay);
+      final transceiver = await next.addTransceiver(
         kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
         init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
       );
@@ -274,66 +405,61 @@ class ReceiverController extends ChangeNotifier {
           .toList();
       if (h264.isNotEmpty) await transceiver.setCodecPreferences(h264);
 
-      final offer = await localDescription(
-        candidate,
-        await candidate.createOffer(),
-      );
+      final offer = await localDescription(next, await next.createOffer());
+      if (relay != null) requireUsbCandidates(offer, host.host.address);
       if (generation != _connectionGeneration) return;
       final response = await client.post('/session/start', {
         'session': id,
         'mode': mode.name,
         'resume': resume,
         'offer': offer,
+        'ticket': ?ticket,
       }, token: host.token);
       if (generation != _connectionGeneration) {
         // A cancelled negotiation can complete on the host after a local disconnect.
         await _closeRemote(host, id);
         return;
       }
-      candidate.onTrack = (event) {
-        if (_peer == candidate &&
+      next.onTrack = (event) {
+        if (_peer == next &&
             generation == _connectionGeneration &&
             event.streams.isNotEmpty) {
           media = event.streams.first;
           _notify();
         }
       };
-      candidate.onConnectionState = (connection) {
-        if (_peer != candidate || generation != _connectionGeneration) return;
+      next.onConnectionState = (connection) {
+        if (_peer != next || generation != _connectionGeneration) return;
         if (connection == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
             connection ==
                 RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
           unawaited(recover());
         }
       };
+      final answer = field(response, 'answer', maxLength: 65536);
+      if (relay != null) requireUsbCandidates(answer, host.host.address);
       _stopVideoDiagnostics();
-      _peer = candidate;
+      _peer = next;
       replaced = true;
       media = null;
-      await candidate.setRemoteDescription(
-        RTCSessionDescription(
-          field(response, 'answer', maxLength: 65536),
-          'answer',
-        ),
-      );
+      await next.setRemoteDescription(RTCSessionDescription(answer, 'answer'));
       _videoWatchdog?.cancel();
-      if (_peer == candidate && generation == _connectionGeneration) {
+      if (_peer == next && generation == _connectionGeneration) {
         if (videoDiagnosticsEnabled) {
-          _videoDiagnostics = VideoDiagnostics(
-            candidate.getStats,
-            outbound: false,
-          );
+          _videoDiagnostics = VideoDiagnostics(next.getStats, outbound: false);
         }
-        _videoWatchdog = Timer(const Duration(seconds: 12), () {
-          if (_peer == candidate && state != ReceiverState.connected) {
-            _fail(
-              'No video arrived. Check screen recording permissions and retry.',
-            );
-          }
-        });
+        if (!resume || relay == null) {
+          _videoWatchdog = Timer(const Duration(seconds: 12), () {
+            if (_peer == next && state != ReceiverState.connected) {
+              _fail(
+                'No video arrived. Check screen recording permissions and retry.',
+              );
+            }
+          });
+        }
       }
     } catch (_) {
-      if (_peer == candidate) {
+      if (candidate != null && _peer == candidate) {
         _peer = null;
         await closePeer(candidate);
       }
@@ -412,7 +538,9 @@ class ReceiverController extends ChangeNotifier {
     _videoWatchdog?.cancel();
     _stopVideoDiagnostics();
     state = ReceiverState.reconnecting;
-    message = 'Reconnecting…';
+    message = transport == LinkTransport.usb
+        ? 'Reconnect the USB cable.'
+        : 'Reconnecting…';
     _notify();
     final deadline = DateTime.now().add(
       leaseWindow - const Duration(seconds: 5),
@@ -420,7 +548,18 @@ class ReceiverController extends ChangeNotifier {
     while (generation == _connectionGeneration &&
         DateTime.now().isBefore(deadline)) {
       try {
-        await _negotiate(host, id, generation, resume: true);
+        final endpoint = selected;
+        if (endpoint == null ||
+            endpoint.host.pin != host.host.pin ||
+            endpoint.host.transport != host.host.transport) {
+          return;
+        }
+        await _negotiate(endpoint, id, generation, resume: true);
+        if (endpoint.host.transport == LinkTransport.usb &&
+            generation == _connectionGeneration) {
+          // Signaling can succeed just before the cable drops again.
+          await _waitForUsbVideo(generation, deadline);
+        }
         if (generation == _connectionGeneration) _startHeartbeat();
         return;
       } on LinkException catch (failure) {
@@ -434,7 +573,34 @@ class ReceiverController extends ChangeNotifier {
       }
       await Future<void>.delayed(const Duration(seconds: 2));
     }
-    if (generation == _connectionGeneration) _fail('Connection lost.');
+    if (generation == _connectionGeneration) {
+      _fail(
+        transport == LinkTransport.usb
+            ? 'USB connection lost.'
+            : 'Connection lost.',
+      );
+    }
+  }
+
+  Future<void> _waitForUsbVideo(int generation, DateTime deadline) async {
+    if (state == ReceiverState.connected) return;
+    final ready = Completer<void>();
+    void check() {
+      if (!ready.isCompleted &&
+          (state == ReceiverState.connected ||
+              generation != _connectionGeneration)) {
+        ready.complete();
+      }
+    }
+
+    final remaining = deadline.difference(DateTime.now());
+    const attempt = Duration(seconds: 8);
+    addListener(check);
+    try {
+      await ready.future.timeout(remaining < attempt ? remaining : attempt);
+    } finally {
+      removeListener(check);
+    }
   }
 
   void _fail(String reason) {

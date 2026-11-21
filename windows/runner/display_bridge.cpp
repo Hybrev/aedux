@@ -1,4 +1,5 @@
 #include "display_bridge.h"
+#include "usb_adapters.h"
 
 #include <flutter/standard_method_codec.h>
 #include <cfgmgr32.h>
@@ -120,6 +121,10 @@ DisplayBridge::~DisplayBridge() {
 }
 
 void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& result) {
+  if (call.method_name() == "usbAdapters") {
+    result.Success(Value(UsbAdapters()));
+    return;
+  }
   if (call.method_name() == "canExtend") {
     result.Success(Value(WindowsCapture::IsSupported() && !FindDriver().path.empty()));
     return;
@@ -219,13 +224,30 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
     return;
   }
   if (call.method_name() == "answer") {
-    const auto* offer = call.arguments() ? std::get_if<std::string>(call.arguments()) : nullptr;
+    const auto* offer = std::get_if<std::string>(call.arguments());
+    std::optional<WindowsCapture::RelayCredentials> relay;
+    if (const auto* args = std::get_if<flutter::EncodableMap>(call.arguments())) {
+      const auto value = [](const flutter::EncodableMap& map, const char* key) -> const Value* {
+        const auto it = map.find(Value(key));
+        return it == map.end() ? nullptr : &it->second;
+      };
+      offer = std::get_if<std::string>(value(*args, "offer"));
+      const auto* ice = std::get_if<flutter::EncodableMap>(value(*args, "relay"));
+      const auto* url = ice ? std::get_if<std::string>(value(*ice, "url")) : nullptr;
+      const auto* username = ice ? std::get_if<std::string>(value(*ice, "username")) : nullptr;
+      const auto* password = ice ? std::get_if<std::string>(value(*ice, "password")) : nullptr;
+      if (!url || !username || !password) {
+        result.Error("offer_invalid", "USB relay credentials are required.");
+        return;
+      }
+      relay = WindowsCapture::RelayCredentials{*url, *username, *password};
+    }
     if (!capture_ || offer == nullptr) {
       result.Error("offer_invalid", "A display and offer are required.");
       return;
     }
     try {
-      result.Success(Value(capture_->Answer(*offer)));
+      result.Success(Value(capture_->Answer(*offer, relay)));
     } catch (...) {
       result.Error("answer_failed", "Windows could not start WebRTC.");
     }

@@ -5,15 +5,18 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../platform/desktop_capture.dart';
+import '../platform/usb_tether.dart';
 import 'local_link.dart';
+import 'peer.dart';
 
 const _pairWindow = Duration(minutes: 3);
 const _hostSettings = 'host-settings';
 
 class PairRequest {
-  PairRequest(this.name, this.expires);
+  PairRequest(this.name, this.expires, [this.transport = LinkTransport.lan]);
   final String name;
   final DateTime expires;
+  final LinkTransport transport;
   final id = randomToken();
   String? token;
   bool denied = false;
@@ -26,13 +29,15 @@ class HostService extends ChangeNotifier {
     this.capture,
     this.name, {
     this.leaseDuration = leaseWindow,
-  });
+    UsbTether? usb,
+  }) : usb = usb ?? UsbTether();
 
   final LocalStore store;
   final HostIdentity identity;
   final DesktopCapture capture;
   final String name;
   final Duration leaseDuration;
+  final UsbTether usb;
   final paired = <String, String>{};
   List<String> addresses = [];
   List<DesktopScreen> displays = [];
@@ -47,6 +52,10 @@ class HostService extends ChangeNotifier {
   String? error;
   String? pairedDeviceError;
   HttpServer? _server;
+  HttpServer? _usbServer;
+  LinkTransport _codeTransport = LinkTransport.lan;
+  bool _refreshingUsb = false;
+  _UsbReservation? _usbReservation;
   RawDatagramSocket? _discovery;
   Timer? _timer;
   _HostSession? _session;
@@ -61,6 +70,10 @@ class HostService extends ChangeNotifier {
 
   String? get connectedDevice => _session?.name;
   DisplayMode? get activeMode => _session?.mode;
+  LinkTransport get activeTransport => _session?.transport ?? LinkTransport.lan;
+
+  @visibleForTesting
+  int? get usbBackendPort => _usbServer?.port;
   bool get busy => _busy || _closing;
   bool get listening => _server != null;
   int? get localPort => _server?.port;
@@ -99,15 +112,37 @@ class HostService extends ChangeNotifier {
       }
       _server = server;
       server.listen(
-        _handle,
+        (request) => _handle(request, LinkTransport.lan),
         onError: (Object error) {
           this.error = 'The local connection was interrupted.';
           _notify();
         },
       );
-      _timer = Timer.periodic(const Duration(seconds: 1), (_) => _expire());
+      _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+        _expire();
+        if (usb.selectedId != null) unawaited(refreshUsbAdapters());
+      });
+      try {
+        final usbServer = await HttpServer.bindSecure(
+          InternetAddress.loopbackIPv4,
+          0,
+          identity.context,
+        );
+        if (_closed) {
+          await usbServer.close(force: true);
+          return;
+        }
+        _usbServer = usbServer;
+        usbServer.listen(
+          (request) => _handle(request, LinkTransport.usb),
+          onError: (Object _) {},
+        );
+      } on SocketException {
+        usb.error = 'Could not start the USB connection service.';
+      }
       try {
         if (!loopbackOnly) {
+          unawaited(refreshUsbAdapters());
           _discovery = await LocalDiscovery.advertise(name, identity.pin);
         }
         if (_closed) _discovery?.close();
@@ -190,15 +225,47 @@ class HostService extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> newCode() async {
+  Future<void> refreshUsbAdapters({String? selection}) async {
+    final backend = _usbServer;
+    if (_closed ||
+        backend == null ||
+        (selection == null && _refreshingUsb) ||
+        (selection != null &&
+            (busy || _session != null || _usbReservation != null))) {
+      return;
+    }
+    final prior = usb.address;
+    final priorSelection = usb.selectedId;
+    final priorError = usb.error;
+    final priorAdapters = usb.adapters;
+    _refreshingUsb = true;
+    try {
+      await usb.refresh(backend.port, selection: selection);
+    } finally {
+      _refreshingUsb = false;
+    }
+    final adapters = usb.adapters;
+    if (prior != usb.address ||
+        priorSelection != usb.selectedId ||
+        priorError != usb.error ||
+        priorAdapters.length != adapters.length ||
+        adapters.any((item) => !priorAdapters.any(item.matches))) {
+      _notify();
+    }
+  }
+
+  Future<void> newCode({LinkTransport transport = LinkTransport.lan}) async {
     final bound = _server?.address;
     addresses = bound != null && bound.isLoopback
         ? [bound.address]
         : await LocalDiscovery.addresses();
     if (_closed) return;
-    if (addresses.isEmpty) {
+    if (transport == LinkTransport.usb && usb.address == null) {
+      error = 'Select a connected USB tether adapter first.';
+    } else if (transport == LinkTransport.lan && addresses.isEmpty) {
       error = 'Connect the computer to Wi-Fi or the local network first.';
     } else {
+      _codeTransport = transport;
       code = newPairCode();
       _codeExpiry = DateTime.now().add(_pairWindow);
       _attempts = 0;
@@ -207,10 +274,18 @@ class HostService extends ChangeNotifier {
     _notify();
   }
 
-  PairInvite? invite(String? address) {
+  PairInvite? invite(
+    String? address, {
+    LinkTransport transport = LinkTransport.lan,
+  }) {
     final currentCode = code;
-    if (address == null || currentCode == null) return null;
-    return PairInvite(HostAddress(address, identity.pin), currentCode);
+    if (address == null || currentCode == null || _codeTransport != transport) {
+      return null;
+    }
+    return PairInvite(
+      HostAddress(address, identity.pin, transport: transport),
+      currentCode,
+    );
   }
 
   Future<void> approve(bool approved) async {
@@ -261,6 +336,7 @@ class HostService extends ChangeNotifier {
     try {
       await _saveDevices();
       if (_session?.owner == hash) await endSession();
+      if (_usbReservation?.owner == hash) await _discardReservation();
       pairedDeviceError = null;
     } catch (_) {
       if (name != null) paired[hash] = name;
@@ -276,7 +352,14 @@ class HostService extends ChangeNotifier {
     _closing = true;
     _notify();
     try {
-      await session.close();
+      try {
+        if (_usbReservation?.owner == session.owner) {
+          await _discardReservation();
+        }
+        if (session.relay case final relay?) await usb.release(relay);
+      } finally {
+        await session.close();
+      }
     } finally {
       _closing = false;
       _notify();
@@ -295,6 +378,13 @@ class HostService extends ChangeNotifier {
       _notify();
     }
     _completedPairs.removeWhere((_, request) => request.expires.isBefore(now));
+    final reservation = _usbReservation;
+    if (!busy &&
+        reservation != null &&
+        (reservation.expires.isBefore(now) ||
+            !usb.isCurrent(reservation.lease))) {
+      unawaited(_discardReservation());
+    }
     if (!busy && (_session?.deadline.isBefore(now) ?? false)) {
       unawaited(
         endSession().catchError((Object _) {
@@ -305,7 +395,13 @@ class HostService extends ChangeNotifier {
     }
   }
 
-  Future<void> _handle(HttpRequest request) async {
+  Future<void> _discardReservation() async {
+    final pending = _usbReservation;
+    _usbReservation = null;
+    if (pending != null) await usb.release(pending.lease);
+  }
+
+  Future<void> _handle(HttpRequest request, LinkTransport transport) async {
     final response = request.response;
     response.headers.contentType = ContentType.json;
     try {
@@ -317,6 +413,7 @@ class HostService extends ChangeNotifier {
         request.uri.path,
         data,
         request.headers.value(HttpHeaders.authorizationHeader),
+        transport,
       );
       response.write(jsonEncode(result));
     } on LinkException catch (failure) {
@@ -340,11 +437,19 @@ class HostService extends ChangeNotifier {
     }
   }
 
-  Future<Json> _dispatch(String path, Json data, String? authorization) async {
+  Future<Json> _dispatch(
+    String path,
+    Json data,
+    String? authorization,
+    LinkTransport transport,
+  ) async {
     _expire();
     if (path == '/pair/start') {
       final submitted = field(data, 'code', maxLength: 6);
-      if (code == null || ++_attempts > 8 || !sameSecret(code!, submitted)) {
+      if (code == null ||
+          transport != _codeTransport ||
+          ++_attempts > 8 ||
+          !sameSecret(code!, submitted)) {
         throw const LinkException('Pairing code is invalid or expired.', 403);
       }
       if (pairing != null) {
@@ -360,6 +465,7 @@ class HostService extends ChangeNotifier {
       final request = PairRequest(
         receiverName,
         DateTime.now().add(_pairWindow),
+        transport,
       );
       pairing = request;
       code = null;
@@ -370,7 +476,7 @@ class HostService extends ChangeNotifier {
       final id = field(data, 'request');
       final request =
           _completedPairs[id] ?? (pairing?.id == id ? pairing : null);
-      if (request == null) {
+      if (request == null || request.transport != transport) {
         throw const LinkException('Pairing expired. Generate a new code.', 404);
       }
       if (request.denied) {
@@ -405,7 +511,39 @@ class HostService extends ChangeNotifier {
     final id = field(data, 'session', maxLength: 64);
     final session = _session;
     final ownsSession =
-        session != null && session.owner == owner && sameSecret(session.id, id);
+        session != null &&
+        session.transport == transport &&
+        session.owner == owner &&
+        sameSecret(session.id, id);
+    if (path == '/session/prepare' && transport == LinkTransport.usb) {
+      if (busy || (session != null && !ownsSession)) {
+        throw const LinkException('Another desktop session is active.', 409);
+      }
+      if (data['resume'] == true && !ownsSession) {
+        throw const LinkException('The desktop session has ended.', 410);
+      }
+      final pending = _usbReservation;
+      if (pending != null &&
+          (pending.owner != owner || !sameSecret(pending.id, id))) {
+        throw const LinkException('Another USB session is connecting.', 409);
+      }
+      _busy = true;
+      try {
+        final lease = await usb.prepare();
+        if (_closed ||
+            !paired.containsKey(owner) ||
+            !identical(session, _session)) {
+          await usb.release(lease);
+          throw const LinkException('The desktop session has ended.', 410);
+        }
+        final reservation = _UsbReservation(id, owner, lease);
+        _usbReservation = reservation;
+        return {'relay': lease.receiver.toJson(), 'ticket': reservation.ticket};
+      } finally {
+        _busy = false;
+        _notify();
+      }
+    }
     if (path == '/session/start') {
       if (busy || (session != null && !ownsSession)) {
         throw const LinkException('Another desktop session is active.', 409);
@@ -424,16 +562,36 @@ class HostService extends ChangeNotifier {
           409,
         );
       }
-      return _connect(
-        id,
-        owner,
-        device,
-        mode,
-        field(data, 'offer', maxLength: 65536),
-      );
+      final offer = field(data, 'offer', maxLength: 65536);
+      UsbRelayLease? relay;
+      final reservation = _usbReservation;
+      if (transport == LinkTransport.usb) {
+        if (reservation == null ||
+            reservation.owner != owner ||
+            !sameSecret(reservation.id, id) ||
+            data['ticket'] != reservation.ticket ||
+            !usb.isCurrent(reservation.lease)) {
+          throw const LinkException('Prepare the USB connection again.', 409);
+        }
+        relay = reservation.lease;
+        requireUsbCandidates(offer, relay.address);
+        _usbReservation = null;
+      } else if (reservation != null) {
+        throw const LinkException('A USB session is connecting.', 409);
+      }
+      return _connect(id, owner, device, mode, offer, transport, relay);
     }
 
     if (!ownsSession) {
+      final reservation = _usbReservation;
+      if (path == '/session/end' &&
+          transport == LinkTransport.usb &&
+          reservation != null &&
+          reservation.owner == owner &&
+          sameSecret(reservation.id, id)) {
+        await _discardReservation();
+        return {};
+      }
       throw const LinkException('The desktop session has ended.', 410);
     }
     if (path == '/session/keepalive') {
@@ -453,12 +611,15 @@ class HostService extends ChangeNotifier {
     String device,
     DisplayMode mode,
     String offer,
+    LinkTransport transport,
+    UsbRelayLease? relay,
   ) async {
     _busy = true;
     final existing = _session;
     _notify();
     CapturedDesktop? desktop;
     HostPeer? peer;
+    var attached = false;
     try {
       if (mode == DisplayMode.extend &&
           existing == null &&
@@ -475,8 +636,17 @@ class HostService extends ChangeNotifier {
             mirrorSource,
             resolution: _resolution,
           ));
-      peer = await source.connect(offer);
+      peer = await source.connect(offer, relay: relay?.host);
       final answer = peer.answer;
+      if (relay != null) {
+        if (!usb.isCurrent(relay)) {
+          throw const LinkException(
+            'Reconnect the USB tether and try again.',
+            503,
+          );
+        }
+        requireUsbCandidates(answer, relay.address);
+      }
       if (_closed ||
           !paired.containsKey(owner) ||
           !identical(_session, existing)) {
@@ -488,10 +658,13 @@ class HostService extends ChangeNotifier {
         owner,
         device,
         mode,
+        transport,
+        relay,
         source,
         peer,
         DateTime.now().add(leaseDuration),
       );
+      attached = true;
       desktop = null;
       peer = null;
       if (oldPeer != null) {
@@ -505,8 +678,12 @@ class HostService extends ChangeNotifier {
         try {
           await desktop?.close();
         } finally {
-          _busy = false;
-          _notify();
+          try {
+            if (!attached && relay != null) await usb.release(relay);
+          } finally {
+            _busy = false;
+            _notify();
+          }
         }
       }
     }
@@ -517,8 +694,22 @@ class HostService extends ChangeNotifier {
     _timer?.cancel();
     _discovery?.close();
     await _server?.close(force: true);
-    await endSession();
+    await _usbServer?.close(force: true);
+    try {
+      await endSession();
+    } finally {
+      await usb.close();
+    }
   }
+}
+
+class _UsbReservation {
+  _UsbReservation(this.id, this.owner, this.lease);
+  final String id;
+  final String owner;
+  final UsbRelayLease lease;
+  final String ticket = randomToken();
+  final DateTime expires = DateTime.now().add(const Duration(seconds: 15));
 }
 
 class _HostSession {
@@ -527,6 +718,8 @@ class _HostSession {
     this.owner,
     this.name,
     this.mode,
+    this.transport,
+    this.relay,
     this.desktop,
     this.peer,
     this.deadline,
@@ -536,6 +729,8 @@ class _HostSession {
   final String owner;
   final String name;
   final DisplayMode mode;
+  final LinkTransport transport;
+  final UsbRelayLease? relay;
   final CapturedDesktop desktop;
   final HostPeer peer;
   DateTime deadline;
