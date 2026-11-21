@@ -9,6 +9,7 @@
 
 #include <string>
 
+#include "virtual_display.h"
 #include "windows_capture.h"
 
 class DisplayBridge {
@@ -20,15 +21,13 @@ class DisplayBridge {
   using Value = flutter::EncodableValue;
   using Result = flutter::MethodResult<Value>;
   void Handle(const flutter::MethodCall<Value>& call, Result& result);
-  HMONITOR FindVirtualMonitor() const;
   void Remove();
 
   flutter::MethodChannel<Value> channel_;
   std::unique_ptr<WindowsCapture> capture_;
   int32_t next_resolution_update_ = 1;
   int32_t resolution_update_ = 0;
-  HANDLE lease_ = INVALID_HANDLE_VALUE;
-  std::wstring instance_id_;
+  aedux::VirtualDisplay display_;
 };
 
 #endif

@@ -32,7 +32,8 @@ class _ReceiverPageState extends State<ReceiverPage> {
     );
     if (!mounted || details == null || receiver.pairing) return;
     final pin = details.invite.host.pin;
-    _pairComputer = nearby?.name ??
+    _pairComputer =
+        nearby?.name ??
         receiver.known[pin]?.name ??
         receiver.nearby.where((host) => host.host.pin == pin).firstOrNull?.name;
     await receiver.pair(details.invite, details.phoneName);
@@ -63,12 +64,13 @@ class _ReceiverPageState extends State<ReceiverPage> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: receiver,
-    builder: (context, _) {
-      if (receiver.viewing) {
-        return Viewer(
-          receiver, onDisconnect: _disconnect, onUpdateUsbAddress: _updateUsbAddress,
-        );
-      }
+    child: Viewer(
+      receiver,
+      onDisconnect: _disconnect,
+      onUpdateUsbAddress: _updateUsbAddress,
+    ),
+    builder: (context, viewer) {
+      if (receiver.viewing) return viewer!;
       if (_sessionEnded) {
         return SetupPage(
           title: 'Session ended',
@@ -117,9 +119,9 @@ class _ReceiverPageState extends State<ReceiverPage> {
       }
 
       final selected = receiver.selected;
-      final nearby = receiver.nearby.where(
-        (host) => !receiver.known.containsKey(host.host.pin),
-      ).toList();
+      final nearby = receiver.nearby
+          .where((host) => !receiver.known.containsKey(host.host.pin))
+          .toList();
       final scan = CloudButton(
         variant: CloudButtonVariant.secondary,
         onPressed: _scan,
@@ -233,7 +235,10 @@ class _ConnectionSettings extends StatelessWidget {
                 },
                 items: [
                   for (final transport in LinkTransport.values)
-                    DropdownMenuItem(value: transport, child: Text(transport.label)),
+                    DropdownMenuItem(
+                      value: transport,
+                      child: Text(transport.label),
+                    ),
                 ],
               ),
             ),
@@ -281,12 +286,20 @@ class _UsbAddressDialogState extends State<_UsbAddressDialog> {
 
   Future<void> _apply() async {
     if (_saving) return;
-    setState(() { _saving = true; _error = null; });
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
     try {
       await widget.receiver.updateUsbAddress(_address.text);
       if (mounted) Navigator.pop(context);
     } on LinkException catch (error) {
-      if (mounted) setState(() { _error = error.message; _saving = false; });
+      if (mounted) {
+        setState(() {
+          _error = error.message;
+          _saving = false;
+        });
+      }
     }
   }
 
@@ -298,14 +311,21 @@ class _UsbAddressDialogState extends State<_UsbAddressDialog> {
       enabled: !_saving,
       autofocus: true,
       decoration: InputDecoration(
-        labelText: 'Address shown on the computer', errorText: _error,
+        labelText: 'Address shown on the computer',
+        errorText: _error,
       ),
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
       onSubmitted: (_) => _apply(),
     ),
     actions: [
-      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-      FilledButton(onPressed: _saving ? null : _apply, child: const Text('Reconnect')),
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: _saving ? null : _apply,
+        child: const Text('Reconnect'),
+      ),
     ],
   );
 }

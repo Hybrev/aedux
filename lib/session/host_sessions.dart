@@ -1,0 +1,335 @@
+import 'dart:async';
+
+import '../platform/desktop_capture.dart';
+import '../platform/usb_tether.dart';
+import 'local_link.dart';
+import 'peer.dart';
+
+class HostSessions {
+  HostSessions(
+    this.capture,
+    this.usb,
+    this.leaseDuration,
+    this._isPaired,
+    this._notify,
+    this._reportError,
+  );
+
+  final DesktopCapture capture;
+  final UsbTether usb;
+  final Duration leaseDuration;
+  final bool Function(String) _isPaired;
+  final void Function() _notify;
+  final void Function(String) _reportError;
+  _UsbReservation? _usbReservation;
+  _HostSession? _session;
+  bool _busy = false;
+  bool _closing = false;
+  bool _closed = false;
+
+  String? get connectedDevice => _session?.name;
+  DisplayMode? get activeMode => _session?.mode;
+  LinkTransport get activeTransport => _session?.transport ?? LinkTransport.lan;
+  CapturedDesktop? get desktop => _session?.desktop;
+  bool get busy => _busy || _closing;
+  bool get ownsResources => _session != null || _usbReservation != null;
+
+  Future<void> revoke(String owner) async {
+    if (_session?.owner == owner) await endSession();
+    if (_usbReservation?.owner == owner) await _discardReservation();
+  }
+
+  Future<void> endSession() async {
+    final session = _session;
+    if (session == null) return;
+    _session = null;
+    _closing = true;
+    _notify();
+    try {
+      try {
+        if (_usbReservation?.owner == session.owner) {
+          await _discardReservation();
+        }
+        if (session.relay case final relay?) await usb.release(relay);
+      } finally {
+        await session.close();
+      }
+    } finally {
+      _closing = false;
+      _notify();
+    }
+  }
+
+  void expire(DateTime now) {
+    final reservation = _usbReservation;
+    if (!busy &&
+        reservation != null &&
+        (reservation.expires.isBefore(now) ||
+            !usb.isCurrent(reservation.lease))) {
+      unawaited(_discardReservation());
+    }
+    if (!busy && (_session?.deadline.isBefore(now) ?? false)) {
+      unawaited(
+        endSession().catchError((Object _) {
+          _reportError('Could not cleanly close the desktop session.');
+          _notify();
+        }),
+      );
+    }
+  }
+
+  Future<void> _discardReservation() async {
+    final pending = _usbReservation;
+    _usbReservation = null;
+    if (pending != null) await usb.release(pending.lease);
+  }
+
+  Future<Json> dispatch(
+    String path,
+    Json data,
+    String owner,
+    String device,
+    LinkTransport transport,
+    String? mirrorSource,
+    StreamResolution resolution,
+  ) async {
+    final id = field(data, 'session', maxLength: 64);
+    final session = _session;
+    final ownsSession =
+        session != null &&
+        session.transport == transport &&
+        session.owner == owner &&
+        sameSecret(session.id, id);
+    if (path == '/session/prepare' && transport == LinkTransport.usb) {
+      if (busy || (session != null && !ownsSession)) {
+        throw const LinkException('Another desktop session is active.', 409);
+      }
+      if (data['resume'] == true && !ownsSession) {
+        throw const LinkException('The desktop session has ended.', 410);
+      }
+      final pending = _usbReservation;
+      if (pending != null &&
+          (pending.owner != owner || !sameSecret(pending.id, id))) {
+        throw const LinkException('Another USB session is connecting.', 409);
+      }
+      _busy = true;
+      try {
+        final lease = await usb.prepare();
+        if (_closed || !_isPaired(owner) || !identical(session, _session)) {
+          await usb.release(lease);
+          throw const LinkException('The desktop session has ended.', 410);
+        }
+        final reservation = _UsbReservation(id, owner, lease);
+        _usbReservation = reservation;
+        return {'relay': lease.receiver.toJson(), 'ticket': reservation.ticket};
+      } finally {
+        _busy = false;
+        _notify();
+      }
+    }
+    if (path == '/session/start') {
+      if (busy || (session != null && !ownsSession)) {
+        throw const LinkException('Another desktop session is active.', 409);
+      }
+      if (data['resume'] == true && !ownsSession) {
+        throw const LinkException('The desktop session has ended.', 410);
+      }
+      final mode = switch (data['mode']) {
+        'mirror' => DisplayMode.mirror,
+        'extend' => DisplayMode.extend,
+        _ => throw const LinkException('Unknown display mode.'),
+      };
+      if (session != null && session.mode != mode) {
+        throw const LinkException(
+          'The desktop session uses a different mode.',
+          409,
+        );
+      }
+      final offer = field(data, 'offer', maxLength: 65536);
+      UsbRelayLease? relay;
+      final reservation = _usbReservation;
+      if (transport == LinkTransport.usb) {
+        if (reservation == null ||
+            reservation.owner != owner ||
+            !sameSecret(reservation.id, id) ||
+            data['ticket'] != reservation.ticket ||
+            !usb.isCurrent(reservation.lease)) {
+          throw const LinkException('Prepare the USB connection again.', 409);
+        }
+        relay = reservation.lease;
+        requireUsbCandidates(offer, relay.address);
+        _usbReservation = null;
+      } else if (reservation != null) {
+        throw const LinkException('A USB session is connecting.', 409);
+      }
+      return _connect(
+        id,
+        owner,
+        device,
+        mode,
+        offer,
+        transport,
+        relay,
+        mirrorSource,
+        resolution,
+      );
+    }
+
+    if (!ownsSession) {
+      final reservation = _usbReservation;
+      if (path == '/session/end' &&
+          transport == LinkTransport.usb &&
+          reservation != null &&
+          reservation.owner == owner &&
+          sameSecret(reservation.id, id)) {
+        await _discardReservation();
+        return {};
+      }
+      throw const LinkException('The desktop session has ended.', 410);
+    }
+    if (path == '/session/keepalive') {
+      session.deadline = DateTime.now().add(leaseDuration);
+      return {};
+    }
+    if (path == '/session/end') {
+      await endSession();
+      return {};
+    }
+    throw const LinkException('Unknown request.', 404);
+  }
+
+  Future<Json> _connect(
+    String id,
+    String owner,
+    String device,
+    DisplayMode mode,
+    String offer,
+    LinkTransport transport,
+    UsbRelayLease? relay,
+    String? mirrorSource,
+    StreamResolution resolution,
+  ) async {
+    _busy = true;
+    final existing = _session;
+    _notify();
+    CapturedDesktop? desktop;
+    HostPeer? peer;
+    var attached = false;
+    try {
+      if (mode == DisplayMode.extend &&
+          existing == null &&
+          !await capture.canExtend()) {
+        throw const LinkException(
+          'Extend is unavailable on this computer. Try Mirror.',
+          409,
+        );
+      }
+      final source =
+          existing?.desktop ??
+          (desktop = await capture.start(
+            mode,
+            mirrorSource,
+            resolution: resolution,
+          ));
+      peer = await source.connect(offer, relay: relay?.host);
+      final answer = peer.answer;
+      if (relay != null) {
+        if (!usb.isCurrent(relay)) {
+          throw const LinkException(
+            'Reconnect the USB tether and try again.',
+            503,
+          );
+        }
+        requireUsbCandidates(answer, relay.address);
+      }
+      if (_closed || !_isPaired(owner) || !identical(_session, existing)) {
+        throw const LinkException('The desktop session was closed.', 410);
+      }
+      final oldPeer = existing?.peer;
+      _session = _HostSession(
+        id,
+        owner,
+        device,
+        mode,
+        transport,
+        relay,
+        source,
+        peer,
+        DateTime.now().add(leaseDuration),
+      );
+      attached = true;
+      desktop = null;
+      peer = null;
+      if (oldPeer != null) {
+        unawaited(oldPeer.close().catchError((Object _) {}));
+      }
+      return {'answer': answer};
+    } finally {
+      try {
+        await peer?.close();
+      } finally {
+        try {
+          await desktop?.close();
+        } finally {
+          try {
+            if (!attached && relay != null) await usb.release(relay);
+          } finally {
+            _busy = false;
+            _notify();
+          }
+        }
+      }
+    }
+  }
+
+  Future<void> shutdown() async {
+    _closed = true;
+    try {
+      await endSession();
+    } finally {
+      _usbReservation = null;
+      await usb.close();
+    }
+  }
+}
+
+class _UsbReservation {
+  _UsbReservation(this.id, this.owner, this.lease);
+  final String id;
+  final String owner;
+  final UsbRelayLease lease;
+  final String ticket = randomToken();
+  final DateTime expires = DateTime.now().add(const Duration(seconds: 15));
+}
+
+class _HostSession {
+  _HostSession(
+    this.id,
+    this.owner,
+    this.name,
+    this.mode,
+    this.transport,
+    this.relay,
+    this.desktop,
+    this.peer,
+    this.deadline,
+  );
+
+  final String id;
+  final String owner;
+  final String name;
+  final DisplayMode mode;
+  final LinkTransport transport;
+  final UsbRelayLease? relay;
+  final CapturedDesktop desktop;
+  final HostPeer peer;
+  DateTime deadline;
+
+  Future<void> close() async {
+    try {
+      await peer.close();
+    } finally {
+      await desktop.close();
+    }
+  }
+}

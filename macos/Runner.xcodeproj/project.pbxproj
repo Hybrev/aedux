@@ -32,6 +32,8 @@
 		EA1700010000000000000004 /* MacScreenCapture.m in Sources */ = {isa = PBXBuildFile; fileRef = EA1700010000000000000005 /* MacScreenCapture.m */; };
 		EA1700010000000000000011 /* CaptureDelivery.m in Sources */ = {isa = PBXBuildFile; fileRef = EA1700010000000000000010 /* CaptureDelivery.m */; };
 		EA1700010000000000000021 /* CaptureTimings.m in Sources */ = {isa = PBXBuildFile; fileRef = EA1700010000000000000020 /* CaptureTimings.m */; };
+		EA1700010000000000000031 /* UsbAdapters.m in Sources */ = {isa = PBXBuildFile; fileRef = EA1700010000000000000030 /* UsbAdapters.m */; };
+		EA1700010000000000000041 /* VirtualDisplay.m in Sources */ = {isa = PBXBuildFile; fileRef = EA1700010000000000000040 /* VirtualDisplay.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -92,6 +94,10 @@
 		EA1700010000000000000012 /* CaptureDelivery.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CaptureDelivery.h; sourceTree = "<group>"; };
 		EA1700010000000000000020 /* CaptureTimings.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = CaptureTimings.m; sourceTree = "<group>"; };
 		EA1700010000000000000022 /* CaptureTimings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CaptureTimings.h; sourceTree = "<group>"; };
+		EA1700010000000000000030 /* UsbAdapters.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = UsbAdapters.m; sourceTree = "<group>"; };
+		EA1700010000000000000032 /* UsbAdapters.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = UsbAdapters.h; sourceTree = "<group>"; };
+		EA1700010000000000000040 /* VirtualDisplay.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = VirtualDisplay.m; sourceTree = "<group>"; };
+		EA1700010000000000000042 /* VirtualDisplay.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VirtualDisplay.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -182,6 +188,10 @@
 				33CC11122044BFA00003C045 /* MainFlutterWindow.swift */,
 				EA1700010000000000000002 /* DisplayBridge.m */,
 				EA1700010000000000000003 /* DisplayBridge.h */,
+				EA1700010000000000000040 /* VirtualDisplay.m */,
+				EA1700010000000000000042 /* VirtualDisplay.h */,
+				EA1700010000000000000030 /* UsbAdapters.m */,
+				EA1700010000000000000032 /* UsbAdapters.h */,
 				EA1700010000000000000005 /* MacScreenCapture.m */,
 				EA1700010000000000000006 /* MacScreenCapture.h */,
 				EA1700010000000000000020 /* CaptureTimings.m */,
@@ -376,6 +386,8 @@
 			files = (
 				33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
 				EA1700010000000000000001 /* DisplayBridge.m in Sources */,
+				EA1700010000000000000041 /* VirtualDisplay.m in Sources */,
+				EA1700010000000000000031 /* UsbAdapters.m in Sources */,
 				EA1700010000000000000004 /* MacScreenCapture.m in Sources */,
 				EA1700010000000000000021 /* CaptureTimings.m in Sources */,
 				EA1700010000000000000011 /* CaptureDelivery.m in Sources */,
