@@ -155,16 +155,27 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
     return;
   }
   if (call.method_name() == "startCapture") {
-    const auto* source = call.arguments() ? std::get_if<std::string>(call.arguments()) : nullptr;
+    const auto* args = call.arguments() ? std::get_if<flutter::EncodableMap>(call.arguments()) : nullptr;
+    const auto field = [args](const char* key) -> const Value* {
+      if (!args) return nullptr;
+      const auto it = args->find(Value(key));
+      return it == args->end() ? nullptr : &it->second;
+    };
+    const auto* source = std::get_if<std::string>(field("display"));
+    const auto* mirror = std::get_if<bool>(field("mirror"));
+    const auto* diagnostics = std::get_if<bool>(field("diagnostics"));
+    const auto* frame_rate = std::get_if<int32_t>(field("frameRate"));
     uintptr_t handle = 0;
-    if (source == nullptr || std::from_chars(source->data(), source->data() + source->size(),
+    if (source == nullptr || mirror == nullptr || std::from_chars(source->data(), source->data() + source->size(),
                                              handle).ptr != source->data() + source->size() ||
         handle == 0 || capture_) {
       result.Error("capture_source", "The selected display is unavailable.");
       return;
     }
     try {
-      capture_ = std::make_unique<WindowsCapture>(reinterpret_cast<HMONITOR>(handle));
+      capture_ = std::make_unique<WindowsCapture>(
+          reinterpret_cast<HMONITOR>(handle), *mirror,
+          frame_rate && *frame_rate == 30 ? 30 : 60, diagnostics && *diagnostics);
       result.Success();
     } catch (...) {
       result.Error("capture_failed", "Windows Graphics Capture could not start.");
@@ -187,6 +198,22 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
     } catch (...) {
       result.Error("answer_failed", "Windows could not start WebRTC.");
     }
+    return;
+  }
+  if (call.method_name() == "sampleSenderStats") {
+    const auto* id = call.arguments() ? std::get_if<int32_t>(call.arguments()) : nullptr;
+    flutter::EncodableList reports;
+    if (capture_ && id) {
+      for (const auto& stats : capture_->SampleSenderStats(*id)) {
+        flutter::EncodableMap report{
+            {Value("id"), Value(stats.id)},
+            {Value("timestamp"), Value(stats.timestamp)},
+        };
+        for (const auto& [name, value] : stats.values) report.emplace(Value(name), Value(value));
+        reports.emplace_back(std::move(report));
+      }
+    }
+    result.Success(Value(std::move(reports)));
     return;
   }
   if (call.method_name() == "pollAnswer" || call.method_name() == "closePeer") {

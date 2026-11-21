@@ -5,6 +5,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../session/local_link.dart';
 import '../session/peer.dart';
+import '../session/video_diagnostics.dart';
 
 const _channel = MethodChannel('aedux/display');
 
@@ -42,7 +43,8 @@ class DesktopCapture {
   Future<List<DesktopScreen>> screens() async {
     try {
       final entries =
-          await _channel.invokeListMethod<Map<Object?, Object?>>('screens') ?? [];
+          await _channel.invokeListMethod<Map<Object?, Object?>>('screens') ??
+          [];
       return [
         for (final screen in entries)
           DesktopScreen(screen['id'] as String, screen['name'] as String),
@@ -95,7 +97,12 @@ class DesktopCapture {
 
       final remove = extend ? _remove : null;
       if (Platform.isWindows) {
-        await _channel.invokeMethod<void>('startCapture', sourceId);
+        await _channel.invokeMethod<void>('startCapture', {
+          'display': sourceId,
+          'mirror': !extend,
+          'diagnostics': videoDiagnosticsEnabled,
+          'frameRate': captureFrameRate,
+        });
         return _WindowsDesktop(remove);
       }
 
@@ -111,6 +118,8 @@ class DesktopCapture {
         await _channel.invokeMethod<void>('startCapture', {
           'display': sourceId,
           'stream': stream.id,
+          'diagnostics': videoDiagnosticsEnabled,
+          'frameRate': captureFrameRate,
         });
         // The native adapter adds the track to this existing stream.
         // ignore: deprecated_member_use
@@ -204,7 +213,29 @@ class _WindowsDesktop implements CapturedDesktop {
       for (var attempt = 0; attempt < 60; attempt++) {
         final answer = await _channel.invokeMethod<String>('pollAnswer', id);
         if (answer != null) {
-          if (answer.contains('a=candidate:')) return HostPeer(answer, close);
+          if (answer.contains('a=candidate:')) {
+            final diagnostics = videoDiagnosticsEnabled
+                ? VideoDiagnostics(() async {
+                    final reports = await _channel.invokeListMethod<Map>(
+                      'sampleSenderStats',
+                      id,
+                    );
+                    return [
+                      for (final report in reports ?? const <Map>[])
+                        StatsReport(
+                          report['id'] as String,
+                          'outbound-rtp',
+                          (report['timestamp'] as num).toDouble(),
+                          report,
+                        ),
+                    ];
+                  }, outbound: true)
+                : null;
+            return HostPeer(answer, () async {
+              diagnostics?.dispose();
+              await close();
+            });
+          }
           throw const LinkException(
             'Windows could not negotiate the video stream.',
             409,
@@ -242,7 +273,13 @@ class _MacDesktop implements CapturedDesktop {
       await peer.setRemoteDescription(RTCSessionDescription(offer, 'offer'));
       await peer.addTrack(stream.getVideoTracks().single, stream);
       final answer = await localDescription(peer, await peer.createAnswer());
-      return HostPeer(answer, () => closePeer(peer));
+      final diagnostics = videoDiagnosticsEnabled
+          ? VideoDiagnostics(peer.getStats, outbound: true)
+          : null;
+      return HostPeer(answer, () async {
+        diagnostics?.dispose();
+        await closePeer(peer);
+      });
     } catch (_) {
       await closePeer(peer);
       rethrow;

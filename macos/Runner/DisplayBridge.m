@@ -99,7 +99,10 @@ static const unsigned int kExtendHeight = 1080;
         [sourceID isEqualToString:[NSString stringWithFormat:@"%u", _display.displayID]];
     CGSize output = isVirtual ? CGSizeMake(kExtendWidth, kExtendHeight) : CGSizeZero;
     [self.capture startDisplay:sourceID stream:arguments[@"stream"]
-                    outputSize:output result:result];
+                    outputSize:output
+                      frameRate:[arguments[@"frameRate"] intValue] == 30 ? 30 : 60
+                     diagnostics:[arguments[@"diagnostics"] boolValue]
+                         result:result];
   } else if ([call.method isEqualToString:@"stopCapture"]) {
     [self.capture stop:result];
   } else if ([call.method isEqualToString:@"screenAvailable"]) {

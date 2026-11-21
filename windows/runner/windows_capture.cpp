@@ -8,12 +8,20 @@
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
 #include <map>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
+#include <thread>
+#include <utility>
 #include <vector>
 
+#include "../../native/mirror_size.h"
 #include "libwebrtc.h"
 #include "rtc_video_frame.h"
 
@@ -40,6 +48,50 @@ struct AnswerState {
     return answer;
   }
 };
+
+struct SenderStatsState {
+  std::mutex mutex;
+  bool sampling = false;
+  std::vector<WindowsCapture::SenderStats> reports;
+};
+
+std::vector<WindowsCapture::SenderStats> VideoSenderStats(
+    const vector<scoped_refptr<MediaRTCStats>>& reports) {
+  std::vector<WindowsCapture::SenderStats> result;
+  const auto count = reports.size();
+  for (decltype(reports.size()) i = 0; i < count; ++i) {
+    const auto report = reports[i];
+    if (report->type().std_string() != "outbound-rtp") continue;
+    WindowsCapture::SenderStats stats{
+        report->id().std_string(), static_cast<double>(report->timestamp_us()), {}};
+    const auto members = report->Members();
+    const auto member_count = members.size();
+    for (decltype(members.size()) j = 0; j < member_count; ++j) {
+      const auto member = members[j];
+      if (!member->IsDefined()) continue;
+      const auto name = member->GetName().std_string();
+      if (name != "framesPerSecond" && name != "framesEncoded" &&
+          name != "totalEncodeTime" && name != "frameWidth" && name != "frameHeight") {
+        continue;
+      }
+      switch (member->GetType()) {
+        case RTCStatsMember::Type::kDouble:
+          stats.values.emplace_back(name, member->ValueDouble());
+          break;
+        case RTCStatsMember::Type::kUint32:
+          stats.values.emplace_back(name, member->ValueUint32());
+          break;
+        case RTCStatsMember::Type::kUint64:
+          stats.values.emplace_back(name, static_cast<double>(member->ValueUint64()));
+          break;
+        default:
+          break;
+      }
+    }
+    if (!stats.values.empty()) result.push_back(std::move(stats));
+  }
+  return result;
+}
 
 class Peer : public RTCPeerConnectionObserver {
  public:
@@ -88,6 +140,29 @@ class Peer : public RTCPeerConnectionObserver {
     return state_->Get();
   }
 
+  std::vector<WindowsCapture::SenderStats> SampleSenderStats() {
+    const auto state = stats_;
+    std::vector<WindowsCapture::SenderStats> latest;
+    {
+      const std::lock_guard lock(state->mutex);
+      if (state->sampling) return latest;
+      latest.swap(state->reports);
+      state->sampling = true;
+    }
+    peer_->GetStats(
+        [state](const vector<scoped_refptr<MediaRTCStats>> reports) {
+          auto parsed = VideoSenderStats(reports);
+          const std::lock_guard lock(state->mutex);
+          state->reports = std::move(parsed);
+          state->sampling = false;
+        },
+        [state](const char*) {
+          const std::lock_guard lock(state->mutex);
+          state->sampling = false;
+        });
+    return latest;
+  }
+
   void OnIceGatheringState(RTCIceGatheringState state) override {
     if (state == RTCIceGatheringStateComplete) state_->gathering_complete = true;
   }
@@ -108,6 +183,7 @@ class Peer : public RTCPeerConnectionObserver {
   scoped_refptr<RTCPeerConnection> peer_;
   std::shared_ptr<AnswerState> state_;
   bool requested_ = false;
+  std::shared_ptr<SenderStatsState> stats_ = std::make_shared<SenderStatsState>();
 };
 
 void ToI420(const D3D11_MAPPED_SUBRESOURCE& pixels, int width, int height,
@@ -140,72 +216,440 @@ void ToI420(const D3D11_MAPPED_SUBRESOURCE& pixels, int width, int height,
   }
 }
 
+constexpr auto kCaptureFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
+constexpr int kCaptureBuffers = 2;
+using Clock = std::chrono::steady_clock;
+
+D3D11_TEXTURE2D_DESC BgraTexture(AeduxFrameSize size, D3D11_USAGE usage) {
+  D3D11_TEXTURE2D_DESC desc{};
+  desc.Width = static_cast<UINT>(size.width);
+  desc.Height = static_cast<UINT>(size.height);
+  desc.MipLevels = 1;
+  desc.ArraySize = 1;
+  desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  desc.SampleDesc.Count = 1;
+  desc.Usage = usage;
+  return desc;
+}
+
+class VideoScaler {
+ public:
+  VideoScaler(ID3D11Device* device, ID3D11DeviceContext* context,
+              AeduxFrameSize input, AeduxFrameSize output)
+      : input_size_(input) {
+    check_hresult(device->QueryInterface(IID_PPV_ARGS(video_device_.put())));
+    check_hresult(context->QueryInterface(IID_PPV_ARGS(context_.put())));
+    D3D11_VIDEO_PROCESSOR_CONTENT_DESC content{};
+    content.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+    content.InputFrameRate = content.OutputFrameRate = {60, 1};
+    content.InputWidth = input.width;
+    content.InputHeight = input.height;
+    content.OutputWidth = output.width;
+    content.OutputHeight = output.height;
+    content.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+    check_hresult(video_device_->CreateVideoProcessorEnumerator(&content, enumerator_.put()));
+    UINT support = 0;
+    check_hresult(enumerator_->CheckVideoProcessorFormat(DXGI_FORMAT_B8G8R8A8_UNORM, &support));
+    constexpr UINT required = D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT |
+                              D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT;
+    if ((support & required) != required) throw hresult_error(E_NOTIMPL);
+
+    check_hresult(video_device_->CreateVideoProcessor(enumerator_.get(), 0, processor_.put()));
+    auto desc = BgraTexture(output, D3D11_USAGE_DEFAULT);
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    check_hresult(device->CreateTexture2D(&desc, nullptr, texture_.put()));
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC view{};
+    view.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+    check_hresult(video_device_->CreateVideoProcessorOutputView(
+        texture_.get(), enumerator_.get(), &view, output_.put()));
+
+    const RECT source{0, 0, input.width, input.height};
+    const RECT target{0, 0, output.width, output.height};
+    context_->VideoProcessorSetStreamFrameFormat(
+        processor_.get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+    context_->VideoProcessorSetStreamAutoProcessingMode(processor_.get(), 0, FALSE);
+    context_->VideoProcessorSetStreamSourceRect(processor_.get(), 0, TRUE, &source);
+    context_->VideoProcessorSetStreamDestRect(processor_.get(), 0, TRUE, &target);
+    context_->VideoProcessorSetOutputTargetRect(processor_.get(), TRUE, &target);
+  }
+
+  ID3D11Texture2D* Scale(ID3D11Texture2D* texture) {
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC view{};
+    view.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+    com_ptr<ID3D11VideoProcessorInputView> input;
+    if (!input_copy_ && FAILED(video_device_->CreateVideoProcessorInputView(
+                            texture, enumerator_.get(), &view, input.put()))) {
+      auto device = video_device_.as<ID3D11Device>();
+      const auto desc = BgraTexture(input_size_, D3D11_USAGE_DEFAULT);
+      check_hresult(device->CreateTexture2D(&desc, nullptr, input_copy_.put()));
+      check_hresult(video_device_->CreateVideoProcessorInputView(
+          input_copy_.get(), enumerator_.get(), &view, copied_input_view_.put()));
+    }
+    if (input_copy_) {
+      const D3D11_BOX region{0, 0, 0, static_cast<UINT>(input_size_.width),
+                             static_cast<UINT>(input_size_.height), 1};
+      auto context = context_.as<ID3D11DeviceContext>();
+      context->CopySubresourceRegion(input_copy_.get(), 0, 0, 0, 0, texture, 0, &region);
+      input = copied_input_view_;
+    }
+    D3D11_VIDEO_PROCESSOR_STREAM stream{};
+    stream.Enable = TRUE;
+    stream.pInputSurface = input.get();
+    check_hresult(context_->VideoProcessorBlt(processor_.get(), output_.get(), 0, 1, &stream));
+    return texture_.get();
+  }
+
+ private:
+  const AeduxFrameSize input_size_;
+  com_ptr<ID3D11Texture2D> input_copy_;
+  com_ptr<ID3D11VideoProcessorInputView> copied_input_view_;
+  com_ptr<ID3D11VideoDevice> video_device_;
+  com_ptr<ID3D11VideoContext> context_;
+  com_ptr<ID3D11VideoProcessorEnumerator> enumerator_;
+  com_ptr<ID3D11VideoProcessor> processor_;
+  com_ptr<ID3D11Texture2D> texture_;
+  com_ptr<ID3D11VideoProcessorOutputView> output_;
+};
+
+struct CaptureSignal {
+  std::mutex mutex;
+  std::condition_variable changed;
+  bool frame_arrived = false;
+  bool stopping = false;
+};
+
 class FrameSource {
  public:
-  explicit FrameSource(scoped_refptr<RTCVideoSource> source)
-      : source_(std::move(source)) {
-    check_hresult(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-        D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
-        device_.put(), nullptr, context_.put()));
+  FrameSource(scoped_refptr<RTCVideoSource> source, const GraphicsCaptureItem& item,
+              bool mirror, int frame_rate, bool diagnostics)
+      : source_(std::move(source)), mirror_(mirror), diagnostics_(diagnostics),
+        frame_interval_(std::chrono::microseconds(1000000 / frame_rate)),
+        size_(item.Size()) {
+    constexpr UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    if (FAILED(CreateDevice(flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT))) {
+      device_ = nullptr;
+      context_ = nullptr;
+      check_hresult(CreateDevice(flags));
+    }
     com_ptr<::IInspectable> inspectable;
     const auto dxgi = device_.as<IDXGIDevice>();
     check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(), inspectable.put()));
     direct_device_ = inspectable.as<IDirect3DDevice>();
+
+    try {
+      pool_ = Direct3D11CaptureFramePool::CreateFreeThreaded(
+          direct_device_, kCaptureFormat, kCaptureBuffers, size_);
+      arrival_ = pool_.FrameArrived(auto_revoke,
+          [signal = signal_](const auto&, const auto&) {
+            std::lock_guard lock(signal->mutex);
+            signal->frame_arrived = true;
+            signal->changed.notify_one();
+          });
+      session_ = pool_.CreateCaptureSession(item);
+      session_.StartCapture();
+      worker_ = std::thread([this] { Run(); });
+    } catch (...) {
+      Stop();
+      throw;
+    }
   }
 
-  IDirect3DDevice Device() const { return direct_device_; }
+  ~FrameSource() { Stop(); }
 
-  void Push(const Direct3D11CaptureFrame& frame) {
+ private:
+  struct StagingSlot {
+    com_ptr<ID3D11Texture2D> texture;
+    uint64_t sequence = 0;
+    Clock::time_point submitted;
+    AeduxFrameSize size{};
+  };
+
+  HRESULT CreateDevice(UINT flags) {
+    return D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
+        nullptr, 0, D3D11_SDK_VERSION, device_.put(), nullptr, context_.put());
+  }
+
+  void Stop() {
+    {
+      std::lock_guard lock(signal_->mutex);
+      signal_->stopping = true;
+      signal_->changed.notify_one();
+    }
+    if (worker_.joinable()) worker_.join();
+    arrival_.revoke();
+    try { if (session_) session_.Close(); } catch (const hresult_error&) {}
+    try { if (pool_) pool_.Close(); } catch (const hresult_error&) {}
+  }
+
+  void Run() {
+    try {
+      init_apartment(apartment_type::multi_threaded);
+    } catch (const hresult_error&) {
+      OutputDebugStringA("Aedux: Windows capture worker could not initialize COM\n");
+      return;
+    }
+
+    while (true) {
+      bool arrived;
+      {
+        std::unique_lock lock(signal_->mutex);
+        const auto wake = [this] { return signal_->stopping || signal_->frame_arrived; };
+        if (slots_[0].sequence || slots_[1].sequence) {
+          signal_->changed.wait_for(lock, std::chrono::milliseconds(1), wake);
+        } else if (pending_) {
+          signal_->changed.wait_until(lock, next_submission_, wake);
+        } else {
+          signal_->changed.wait(lock, wake);
+        }
+        if (signal_->stopping) break;
+        arrived = std::exchange(signal_->frame_arrived, false);
+      }
+
+      try {
+        if (arrived) DrainCapture();
+        DeliverReady();
+        if (pending_ && Clock::now() >= next_submission_) {
+          for (auto& slot : slots_) {
+            if (slot.sequence == 0) {
+              Submit(slot);
+              break;
+            }
+          }
+        }
+        LogInterval();
+      } catch (...) {
+        // An interrupted capture can leave queued frames tied to a lost surface.
+        pending_ = nullptr;
+        slots_ = {};
+        scaler_.reset();
+        layout_ready_ = false;
+      }
+    }
+
+    pending_ = nullptr;
+    slots_ = {};
+    scaler_.reset();
+    uninit_apartment();
+  }
+
+  void DrainCapture() {
+    for (int i = 0; i < kCaptureBuffers; ++i) {
+      auto frame = pool_.TryGetNextFrame();
+      if (!frame) return;
+      const auto size = frame.ContentSize();
+      if (size.Width < 2 || size.Height < 2) continue;
+      if (size.Width != size_.Width || size.Height != size_.Height) {
+        frame.Close();
+        pending_ = nullptr;
+        slots_ = {};
+        scaler_.reset();
+        layout_ready_ = false;
+        pool_.Recreate(direct_device_, kCaptureFormat, kCaptureBuffers, size);
+        size_ = size;
+        next_submission_ = {};
+        return;
+      }
+      ++captured_;
+      if (pending_) ++skipped_;
+      pending_ = std::move(frame);
+    }
+  }
+
+  void LogCpuFallback() {
+    if (diagnostics_ && !fallback_logged_) {
+      OutputDebugStringA("Aedux Windows capture: using CPU scaling\n");
+      fallback_logged_ = true;
+    }
+  }
+
+  void Submit(StagingSlot& slot) {
+    auto frame = std::exchange(pending_, Direct3D11CaptureFrame{nullptr});
     const auto surface = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
     com_ptr<ID3D11Texture2D> captured;
     check_hresult(surface->GetInterface(__uuidof(ID3D11Texture2D), captured.put_void()));
     D3D11_TEXTURE2D_DESC desc{};
     captured->GetDesc(&desc);
-    const auto size = frame.ContentSize();
-    const int width = (std::min(size.Width, static_cast<int>(desc.Width))) & ~1;
-    const int height = (std::min(size.Height, static_cast<int>(desc.Height))) & ~1;
-    if (width < 2 || height < 2) return;
-
-    if (!staging_ || staging_width_ != desc.Width || staging_height_ != desc.Height) {
-      staging_ = nullptr;
-      desc.Usage = D3D11_USAGE_STAGING;
-      desc.BindFlags = 0;
-      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-      desc.MiscFlags = 0;
-      check_hresult(device_->CreateTexture2D(&desc, nullptr, staging_.put()));
-      staging_width_ = desc.Width;
-      staging_height_ = desc.Height;
+    const AeduxFrameSize input{
+        std::min(size_.Width, static_cast<int>(desc.Width)),
+        std::min(size_.Height, static_cast<int>(desc.Height))};
+    const auto output = mirror_ ? AeduxMirrorSize(input.width, input.height)
+                                : AeduxFrameSize{input.width & ~1, input.height & ~1};
+    if (output.width < 2 || output.height < 2) return;
+    if (!layout_ready_ || input.width != input_.width || input.height != input_.height) {
+      slots_ = {};
+      scaler_.reset();
+      input_ = input;
+      source_columns_.clear();
+      output_ = output;
+      if (mirror_ && (input.width != output.width || input.height != output.height)) {
+        try {
+          scaler_ = std::make_unique<VideoScaler>(device_.get(), context_.get(), input, output);
+        } catch (const hresult_error&) {
+          LogCpuFallback();
+        }
+      }
+      layout_ready_ = true;
     }
-    context_->CopyResource(staging_.get(), captured.get());
-    D3D11_MAPPED_SUBRESOURCE pixels{};
-    check_hresult(context_->Map(staging_.get(), 0, D3D11_MAP_READ, 0, &pixels));
-    try {
-      ToI420(pixels, width, height, i420_);
-    } catch (...) {
-      context_->Unmap(staging_.get(), 0);
-      throw;
-    }
-    context_->Unmap(staging_.get(), 0);
 
-    source_->OnCapturedFrame(RTCVideoFrame::Create(
-        width, height, i420_.data(), static_cast<int>(i420_.size())));
+    ID3D11Texture2D* texture = captured.get();
+    bool gpu_scaled = false;
+    if (scaler_) {
+      try {
+        texture = scaler_->Scale(texture);
+        gpu_scaled = true;
+      } catch (const hresult_error&) {
+        scaler_.reset();
+        LogCpuFallback();
+      }
+    }
+    const auto read_size = gpu_scaled || !mirror_ ? output_ : input_;
+    if (!slot.texture || slot.size.width != read_size.width ||
+        slot.size.height != read_size.height) {
+      auto staging = BgraTexture(read_size, D3D11_USAGE_STAGING);
+      staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      slot.texture = nullptr;
+      check_hresult(device_->CreateTexture2D(&staging, nullptr, slot.texture.put()));
+      slot.size = read_size;
+    }
+    const D3D11_BOX region{0, 0, 0, static_cast<UINT>(read_size.width),
+                           static_cast<UINT>(read_size.height), 1};
+    const auto now = Clock::now();
+    context_->CopySubresourceRegion(slot.texture.get(), 0, 0, 0, 0, texture, 0, &region);
+    // Submit even if WGC sends no further frames. A nonblocking Map cannot flush for us.
+    context_->Flush();
+    slot.sequence = ++sequence_;
+    slot.submitted = now;
+    const auto due = next_submission_ + frame_interval_;
+    next_submission_ = std::max(due, now + frame_interval_ - std::chrono::milliseconds(1));
   }
 
- private:
+  void DeliverReady() {
+    auto* newest = &slots_[0];
+    auto* older = &slots_[1];
+    if (newest->sequence < older->sequence) std::swap(newest, older);
+    for (auto* slot : {newest, older}) {
+      if (!slot->sequence) continue;
+      D3D11_MAPPED_SUBRESOURCE pixels{};
+      const auto mapped = context_->Map(slot->texture.get(), 0, D3D11_MAP_READ,
+                                        D3D11_MAP_FLAG_DO_NOT_WAIT, &pixels);
+      if (mapped == DXGI_ERROR_WAS_STILL_DRAWING) continue;
+      check_hresult(mapped);
+      const auto sequence = std::exchange(slot->sequence, 0);
+      if (sequence <= delivered_sequence_) {
+        context_->Unmap(slot->texture.get(), 0);
+        ++skipped_;
+        continue;
+      }
+
+      const auto ready = Clock::now();
+      auto conversion_start = ready;
+      try {
+        const auto size = slot->size;
+        if (size.width != output_.width || size.height != output_.height) {
+          pixels = ScaleBgra(pixels, size);
+          conversion_start = Clock::now();
+        }
+        ToI420(pixels, output_.width, output_.height, i420_);
+      } catch (...) {
+        context_->Unmap(slot->texture.get(), 0);
+        throw;
+      }
+      context_->Unmap(slot->texture.get(), 0);
+      const auto converted = Clock::now();
+      source_->OnCapturedFrame(RTCVideoFrame::Create(
+          output_.width, output_.height, i420_.data(), static_cast<int>(i420_.size())));
+      delivered_sequence_ = sequence;
+      ++delivered_;
+      if (diagnostics_) {
+        readback_ += ready - slot->submitted;
+        cpu_scaling_ += conversion_start - ready;
+        conversion_ += converted - conversion_start;
+      }
+    }
+  }
+
+  D3D11_MAPPED_SUBRESOURCE ScaleBgra(const D3D11_MAPPED_SUBRESOURCE& pixels, AeduxFrameSize input) {
+    const auto width = static_cast<size_t>(output_.width);
+    const auto height = static_cast<size_t>(output_.height);
+    scaled_bgra_.resize(width * height);
+    if (source_columns_.empty()) {
+      source_columns_.resize(width);
+      for (size_t x = 0; x < width; ++x) {
+        source_columns_[x] = ((2 * x + 1) * input.width / (2 * width)) * sizeof(uint32_t);
+      }
+    }
+    const auto* source = static_cast<const uint8_t*>(pixels.pData);
+    for (size_t y = 0; y < height; ++y) {
+      const auto* row = source + ((2 * y + 1) * input.height / (2 * height)) * pixels.RowPitch;
+      for (size_t x = 0; x < width; ++x) {
+        std::memcpy(&scaled_bgra_[y * width + x], row + source_columns_[x], sizeof(uint32_t));
+      }
+    }
+    return {scaled_bgra_.data(), static_cast<UINT>(width * sizeof(uint32_t)), 0};
+  }
+
+  void LogInterval() {
+    if (!diagnostics_) return;
+    const auto now = Clock::now();
+    const std::chrono::duration<double> elapsed = now - interval_start_;
+    if (elapsed < std::chrono::seconds(6)) return;
+    std::ostringstream log;
+    log << "Aedux Windows capture " << output_.width << 'x' << output_.height
+        << " capture_fps=" << captured_ / elapsed.count()
+        << " delivered_fps=" << delivered_ / elapsed.count()
+        << " skipped=" << skipped_;
+    if (delivered_) {
+      using Milliseconds = std::chrono::duration<double, std::milli>;
+      log << " readback_wait_ms=" << Milliseconds(readback_).count() / delivered_
+          << " cpu_scale_ms=" << Milliseconds(cpu_scaling_).count() / delivered_
+          << " i420_ms=" << Milliseconds(conversion_).count() / delivered_;
+    }
+    log << '\n';
+    OutputDebugStringA(log.str().c_str());
+    interval_start_ = now;
+    captured_ = delivered_ = skipped_ = 0;
+    readback_ = cpu_scaling_ = conversion_ = {};
+  }
+
   scoped_refptr<RTCVideoSource> source_;
+  const bool mirror_;
+  const bool diagnostics_;
+  const std::chrono::microseconds frame_interval_;
+  winrt::Windows::Graphics::SizeInt32 size_;
   com_ptr<ID3D11Device> device_;
   com_ptr<ID3D11DeviceContext> context_;
-  com_ptr<ID3D11Texture2D> staging_;
   IDirect3DDevice direct_device_{nullptr};
-  UINT staging_width_ = 0;
-  UINT staging_height_ = 0;
+  Direct3D11CaptureFramePool pool_{nullptr};
+  GraphicsCaptureSession session_{nullptr};
+  Direct3D11CaptureFramePool::FrameArrived_revoker arrival_;
+  std::shared_ptr<CaptureSignal> signal_ = std::make_shared<CaptureSignal>();
+  std::thread worker_;
+  Direct3D11CaptureFrame pending_{nullptr};
+  std::array<StagingSlot, 2> slots_;
+  std::unique_ptr<VideoScaler> scaler_;
+  AeduxFrameSize input_{};
+  AeduxFrameSize output_{};
+  bool layout_ready_ = false;
+  std::vector<size_t> source_columns_;
+  std::vector<uint32_t> scaled_bgra_;
   std::vector<uint8_t> i420_;
+  Clock::time_point next_submission_{};
+  uint64_t sequence_ = 0;
+  uint64_t delivered_sequence_ = 0;
+  Clock::time_point interval_start_ = Clock::now();
+  Clock::duration readback_{};
+  Clock::duration cpu_scaling_{};
+  Clock::duration conversion_{};
+  int captured_ = 0;
+  int delivered_ = 0;
+  int skipped_ = 0;
+  bool fallback_logged_ = false;
 };
 }  // namespace
 
 class WindowsCapture::Impl {
  public:
-  explicit Impl(HMONITOR monitor) {
+  Impl(HMONITOR monitor, bool mirror, int frame_rate, bool diagnostics) {
     const auto interop = get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
     GraphicsCaptureItem item{nullptr};
     check_hresult(interop->CreateForMonitor(monitor, guid_of<GraphicsCaptureItem>(), put_abi(item)));
@@ -220,46 +664,12 @@ class WindowsCapture::Impl {
     if (!source) throw std::runtime_error("Could not create a native WebRTC video source");
     track = factory->CreateVideoTrack(source, "aedux-desktop-video");
     if (!track) throw std::runtime_error("Could not create a desktop video track");
-    frames_ = std::make_shared<FrameSource>(source);
-
-    auto size = item.Size();
-    const auto device = frames_->Device();
-    constexpr auto format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
-    pool_ = Direct3D11CaptureFramePool::CreateFreeThreaded(device, format, 2, size);
-    token_ = pool_.FrameArrived([weak = std::weak_ptr<FrameSource>(frames_), size](
-        const Direct3D11CaptureFramePool& sender, const winrt::Windows::Foundation::IInspectable&) mutable {
-      const auto frames = weak.lock();
-      if (!frames) return;
-      try {
-        const auto frame = sender.TryGetNextFrame();
-        if (!frame) return;
-        const auto latest = frame.ContentSize();
-        if (latest.Width < 2 || latest.Height < 2) return;
-        if (size.Width != latest.Width || size.Height != latest.Height) {
-          frame.Close();
-          sender.Recreate(frames->Device(), format, 2, latest);
-          size = latest;
-        } else {
-          frames->Push(frame);
-        }
-      } catch (...) {
-        // Capture can lose access when the user removes a monitor or locks Windows.
-      }
-    });
-    session_ = pool_.CreateCaptureSession(item);
-    session_.StartCapture();
+    frames_ = std::make_unique<FrameSource>(source, item, mirror, frame_rate, diagnostics);
   }
 
   ~Impl() {
-    try {
-      if (pool_) pool_.FrameArrived(token_);
-      if (session_) session_.Close();
-      if (pool_) pool_.Close();
-    } catch (...) {
-      // Windows may already have closed capture for this monitor.
-    }
-    peers.clear();
     frames_.reset();
+    peers.clear();
     track = nullptr;
     if (factory) factory->Terminate();
   }
@@ -270,14 +680,11 @@ class WindowsCapture::Impl {
   int next_id = 1;
 
  private:
-  std::shared_ptr<FrameSource> frames_;
-  Direct3D11CaptureFramePool pool_{nullptr};
-  GraphicsCaptureSession session_{nullptr};
-  event_token token_{};
+  std::unique_ptr<FrameSource> frames_;
 };
 
-WindowsCapture::WindowsCapture(HMONITOR monitor)
-    : impl_(std::make_unique<Impl>(monitor)) {}
+WindowsCapture::WindowsCapture(HMONITOR monitor, bool mirror, int frame_rate, bool diagnostics)
+    : impl_(std::make_unique<Impl>(monitor, mirror, frame_rate, diagnostics)) {}
 WindowsCapture::~WindowsCapture() = default;
 
 bool WindowsCapture::IsSupported() {
@@ -302,4 +709,10 @@ std::optional<std::string> WindowsCapture::PollAnswer(int id) {
 
 void WindowsCapture::ClosePeer(int id) {
   impl_->peers.erase(id);
+}
+
+std::vector<WindowsCapture::SenderStats> WindowsCapture::SampleSenderStats(int id) {
+  const auto peer = impl_->peers.find(id);
+  if (peer == impl_->peers.end()) return {};
+  return peer->second->SampleSenderStats();
 }

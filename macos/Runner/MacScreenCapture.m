@@ -1,4 +1,5 @@
 #import "MacScreenCapture.h"
+#import "../../native/mirror_size.h"
 
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <WebRTC/WebRTC.h>
@@ -6,7 +7,10 @@
 #import <flutter_webrtc/LocalVideoTrack.h>
 
 @interface MacScreenCapture () <SCStreamOutput>
-@property(nonatomic, strong) SCStream *stream;
+@property(atomic, strong) SCStream *stream;
+@property(nonatomic) BOOL diagnostics;
+@property(nonatomic) CFTimeInterval intervalStart;
+@property(nonatomic) unsigned int frameCount;
 @property(nonatomic, strong) RTCVideoCapturer *capturer;
 @property(nonatomic, strong) RTCVideoSource *source;
 @end
@@ -16,6 +20,8 @@
 - (void)startDisplay:(NSString *)displayID
               stream:(NSString *)streamID
           outputSize:(CGSize)outputSize
+            frameRate:(int)frameRate
+           diagnostics:(BOOL)diagnostics
               result:(FlutterResult)result {
   FlutterWebRTCPlugin *plugin = [FlutterWebRTCPlugin sharedSingleton];
   RTCMediaStream *media = plugin.localStreams[streamID];
@@ -45,21 +51,36 @@
         return;
       }
 
-      RTCVideoSource *source = [plugin.peerConnectionFactory videoSourceForScreenCast:YES];
-      self.source = source;
-      self.capturer = [[RTCVideoCapturer alloc] initWithDelegate:source];
       SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:selected
                                                         excludingWindows:@[]];
       SCStreamConfiguration *configuration = [[SCStreamConfiguration alloc] init];
-      CGDisplayModeRef mode = CGDisplayCopyDisplayMode(selected.displayID);
-      configuration.width = mode == NULL ? selected.width : CGDisplayModeGetPixelWidth(mode);
-      configuration.height = mode == NULL ? selected.height : CGDisplayModeGetPixelHeight(mode);
-      if (mode != NULL) CGDisplayModeRelease(mode);
-      if (!CGSizeEqualToSize(outputSize, CGSizeZero)) {
-        configuration.width = (size_t)outputSize.width;
-        configuration.height = (size_t)outputSize.height;
+      CGSize captureSize = outputSize;
+      if (CGSizeEqualToSize(captureSize, CGSizeZero)) {
+        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(selected.displayID);
+        int width = mode == NULL ? (int)selected.width : (int)CGDisplayModeGetPixelWidth(mode);
+        int height = mode == NULL ? (int)selected.height : (int)CGDisplayModeGetPixelHeight(mode);
+        if (mode != NULL) CGDisplayModeRelease(mode);
+        if ((width < height && selected.width > selected.height) ||
+            (width > height && selected.width < selected.height)) {
+          int unrotatedWidth = width;
+          width = height;
+          height = unrotatedWidth;
+        }
+        AeduxFrameSize size = AeduxMirrorSize(width, height);
+        captureSize = CGSizeMake(size.width, size.height);
       }
-      configuration.minimumFrameInterval = CMTimeMake(1, 60);
+      if (captureSize.width < 2 || captureSize.height < 2) {
+        result([FlutterError errorWithCode:@"display_unavailable"
+                                   message:@"The selected display has no usable capture size."
+                                   details:nil]);
+        return;
+      }
+      RTCVideoSource *source = [plugin.peerConnectionFactory videoSourceForScreenCast:YES];
+      self.source = source;
+      self.capturer = [[RTCVideoCapturer alloc] initWithDelegate:source];
+      configuration.width = (size_t)captureSize.width;
+      configuration.height = (size_t)captureSize.height;
+      configuration.minimumFrameInterval = CMTimeMake(1, frameRate);
       configuration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
       configuration.queueDepth = 3;
       configuration.showsCursor = YES;
@@ -79,6 +100,9 @@
         return;
       }
 
+      self.diagnostics = diagnostics;
+      self.intervalStart = NSProcessInfo.processInfo.systemUptime;
+      self.frameCount = 0;
       self.stream = stream;
       [stream startCaptureWithCompletionHandler:^(NSError *startError) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -122,7 +146,8 @@
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample
         ofType:(SCStreamOutputType)type {
-  if (type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(sample)) return;
+  if (stream != self.stream || type != SCStreamOutputTypeScreen ||
+      !CMSampleBufferIsValid(sample)) return;
   CVPixelBufferRef image = CMSampleBufferGetImageBuffer(sample);
   if (image == nil) return;
   CMTime timestamp = CMSampleBufferGetPresentationTimeStamp(sample);
@@ -135,6 +160,18 @@
                                                      rotation:RTCVideoRotation_0
                                                   timeStampNs:(int64_t)(CMTimeGetSeconds(timestamp) * 1e9)];
   [capturer.delegate capturer:capturer didCaptureVideoFrame:frame];
+  if (self.diagnostics) {
+    self.frameCount++;
+    CFTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    CFTimeInterval elapsed = now - self.intervalStart;
+    if (elapsed >= 6) {
+      NSLog(@"Aedux macOS capture %zux%zu capture_fps=%.1f",
+            CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image),
+            self.frameCount / elapsed);
+      self.intervalStart = now;
+      self.frameCount = 0;
+    }
+  }
 }
 
 @end

@@ -1,0 +1,118 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+
+const videoDiagnosticsEnabled = !kReleaseMode;
+const captureFrameRate =
+    videoDiagnosticsEnabled &&
+        int.fromEnvironment('AEDUX_CAPTURE_FPS', defaultValue: 60) == 30
+    ? 30
+    : 60;
+
+class VideoDiagnostics {
+  VideoDiagnostics(this._readStats, {required bool outbound})
+    : _type = outbound ? 'outbound-rtp' : 'inbound-rtp',
+      _label = outbound ? 'sender' : 'receiver' {
+    _timer = Timer.periodic(
+      const Duration(seconds: 6),
+      (_) => unawaited(_sample()),
+    );
+  }
+
+  final Future<List<StatsReport>> Function() _readStats;
+  final String _type;
+  final String _label;
+  late final Timer _timer;
+  Map<String, StatsReport> _previous = {};
+  bool _sampling = false;
+
+  Future<void> _sample() async {
+    if (_sampling) return;
+    _sampling = true;
+    try {
+      final reports = await _readStats();
+      if (!_timer.isActive) return;
+      final current = <String, StatsReport>{};
+      for (final report in reports) {
+        final values = report.values;
+        if (report.type != _type ||
+            (values['kind'] ?? values['mediaType'] ?? 'video') != 'video') {
+          continue;
+        }
+        current[report.id] = report;
+        final metrics = videoIntervalMetrics(report, _previous[report.id]);
+        if (metrics.isNotEmpty) {
+          debugPrint('Aedux $_label video ${metrics.join(' ')}');
+        }
+      }
+      _previous = current;
+    } catch (_) {
+      // Stats can become unavailable while the peer is closing.
+    } finally {
+      _sampling = false;
+    }
+  }
+
+  void dispose() => _timer.cancel();
+}
+
+@visibleForTesting
+List<String> videoIntervalMetrics(StatsReport current, StatsReport? previous) {
+  final values = current.values;
+  if (previous != null &&
+      (previous.id != current.id ||
+          previous.type != current.type ||
+          current.timestamp <= previous.timestamp)) {
+    previous = null;
+  }
+
+  num? delta(String key) {
+    final now = values[key];
+    final before = previous?.values[key];
+    return now is num &&
+            before is num &&
+            now.isFinite &&
+            before.isFinite &&
+            now >= before
+        ? now - before
+        : null;
+  }
+
+  final metrics = <String>[];
+  void add(String key, num? value, int decimals) {
+    if (value != null && value.isFinite) {
+      metrics.add('$key=${value.toStringAsFixed(decimals)}');
+    }
+  }
+
+  void duration(String key, String time, String count) {
+    final seconds = delta(time);
+    final samples = delta(count);
+    if (seconds != null && samples != null && samples > 0) {
+      add(key, seconds * 1000 / samples, 2);
+    }
+  }
+
+  final width = values['frameWidth'];
+  final height = values['frameHeight'];
+  if (width is num && height is num) {
+    metrics.add('${width.toInt()}x${height.toInt()}');
+  }
+  final fps = values['framesPerSecond'];
+  if (fps is num) add('fps', fps, 1);
+  if (current.type == 'outbound-rtp') {
+    duration('encode_ms', 'totalEncodeTime', 'framesEncoded');
+    return metrics;
+  }
+
+  final received = delta('packetsReceived');
+  final lost = delta('packetsLost');
+  if (received != null && lost != null && received + lost > 0) {
+    add('packet_loss_pct', 100 * lost / (received + lost), 2);
+  }
+  duration('jitter_buffer_ms', 'jitterBufferDelay', 'jitterBufferEmittedCount');
+  duration('decode_ms', 'totalDecodeTime', 'framesDecoded');
+  add('frames_dropped', delta('framesDropped'), 0);
+  return metrics;
+}

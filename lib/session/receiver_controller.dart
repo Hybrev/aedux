@@ -5,6 +5,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'local_link.dart';
 import 'peer.dart';
+import 'video_diagnostics.dart';
 
 enum ReceiverState { idle, connecting, connected, reconnecting, failed }
 
@@ -45,6 +46,7 @@ class ReceiverController extends ChangeNotifier {
   String? message;
 
   RTCPeerConnection? _peer;
+  VideoDiagnostics? _videoDiagnostics;
   Timer? _heartbeat;
   Timer? _videoWatchdog;
   String? _session;
@@ -224,9 +226,7 @@ class ReceiverController extends ChangeNotifier {
 
   Future<void> connect() async {
     final host = selected;
-    if (host == null ||
-        state == ReceiverState.connecting ||
-        _closed) {
+    if (host == null || state == ReceiverState.connecting || _closed) {
       return;
     }
     final generation = _connectionGeneration + 1;
@@ -306,6 +306,7 @@ class ReceiverController extends ChangeNotifier {
           unawaited(recover());
         }
       };
+      _stopVideoDiagnostics();
       _peer = candidate;
       replaced = true;
       media = null;
@@ -317,6 +318,12 @@ class ReceiverController extends ChangeNotifier {
       );
       _videoWatchdog?.cancel();
       if (_peer == candidate && generation == _connectionGeneration) {
+        if (videoDiagnosticsEnabled) {
+          _videoDiagnostics = VideoDiagnostics(
+            candidate.getStats,
+            outbound: false,
+          );
+        }
         _videoWatchdog = Timer(const Duration(seconds: 12), () {
           if (_peer == candidate && state != ReceiverState.connected) {
             _fail(
@@ -376,10 +383,6 @@ class ReceiverController extends ChangeNotifier {
         token: host.token,
         timeout: const Duration(seconds: 4),
       );
-      final peer = _peer;
-      if (kDebugMode && peer != null && generation == _connectionGeneration) {
-        unawaited(_logVideoStats(peer));
-      }
     } on LinkException catch (failure) {
       if (generation != _connectionGeneration) return;
       if (failure.status == 410 || failure.status == 401) {
@@ -393,26 +396,9 @@ class ReceiverController extends ChangeNotifier {
     }
   }
 
-  Future<void> _logVideoStats(RTCPeerConnection peer) async {
-    try {
-      final reports = await peer.getStats();
-      for (final report in reports) {
-        final values = report.values;
-        final width = values['frameWidth'];
-        final height = values['frameHeight'];
-        final fps = values['framesPerSecond'];
-        if (report.type == 'inbound-rtp' &&
-            width is num &&
-            height is num &&
-            fps is num) {
-          debugPrint(
-            'Aedux video: ${width.toInt()}x${height.toInt()} at ${fps.toStringAsFixed(1)} fps',
-          );
-        }
-      }
-    } catch (_) {
-      // Stats can become unavailable while the peer is closing.
-    }
+  void _stopVideoDiagnostics() {
+    _videoDiagnostics?.dispose();
+    _videoDiagnostics = null;
   }
 
   Future<void> recover() async {
@@ -424,6 +410,7 @@ class ReceiverController extends ChangeNotifier {
     if (host == null || id == null) return;
     final generation = ++_connectionGeneration;
     _videoWatchdog?.cancel();
+    _stopVideoDiagnostics();
     state = ReceiverState.reconnecting;
     message = 'Reconnecting…';
     _notify();
@@ -454,6 +441,7 @@ class ReceiverController extends ChangeNotifier {
     _connectionGeneration++;
     _heartbeat?.cancel();
     _videoWatchdog?.cancel();
+    _stopVideoDiagnostics();
     state = ReceiverState.failed;
     message = reason;
     _notify();
@@ -476,6 +464,7 @@ class ReceiverController extends ChangeNotifier {
     _connectionGeneration++;
     _heartbeat?.cancel();
     _videoWatchdog?.cancel();
+    _stopVideoDiagnostics();
     final id = _session;
     final host = selected;
     final peer = _peer;
