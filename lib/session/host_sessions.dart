@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../platform/desktop_capture.dart';
 import '../platform/usb_tether.dart';
+import 'display_size.dart';
 import 'local_link.dart';
 import 'peer.dart';
 
@@ -30,6 +31,7 @@ class HostSessions {
   String? get connectedDevice => _session?.name;
   DisplayMode? get activeMode => _session?.mode;
   LinkTransport get activeTransport => _session?.transport ?? LinkTransport.lan;
+  ExtendDisplay? get activeExtendDisplay => _session?.extendDisplay;
   CapturedDesktop? get desktop => _session?.desktop;
   bool get busy => _attempt != null || _ending != null;
   bool get ownsResources => _session != null || _usbReservation != null;
@@ -102,6 +104,7 @@ class HostSessions {
     LinkTransport transport,
     String? mirrorSource,
     StreamResolution resolution,
+    DisplaySize? customExtendSize,
   ) async {
     if (_closed) {
       throw const LinkException('The desktop session has ended.', 410);
@@ -186,6 +189,10 @@ class HostSessions {
         relay,
         mirrorSource,
         resolution,
+        mode == DisplayMode.extend
+            ? customExtendSize ??
+                  DisplaySize.parse(data['clientDisplay'])?.landscape
+            : null,
       );
     }
 
@@ -231,11 +238,13 @@ class HostSessions {
     UsbRelayLease? relay,
     String? mirrorSource,
     StreamResolution resolution,
+    DisplaySize? requestedSize,
   ) async {
     final attempt = _attempt = _SessionAttempt(id, owner, transport);
     final existing = _session;
     _notify();
     CapturedDesktop? desktop;
+    var extendDisplay = existing?.extendDisplay;
     HostPeer? peer;
     var attached = false;
     void requireCurrent() {
@@ -256,13 +265,19 @@ class HostSessions {
         );
       }
       requireCurrent();
-      final source =
-          existing?.desktop ??
-          (desktop = await capture.start(
-            mode,
-            mirrorSource,
-            resolution: resolution,
-          ));
+      if (existing == null && mode == DisplayMode.extend) {
+        (desktop, extendDisplay) = await _startExtend(
+          requestedSize,
+          requireCurrent,
+        );
+      } else if (existing == null) {
+        desktop = await capture.start(
+          mode,
+          mirrorSource,
+          resolution: resolution,
+        );
+      }
+      final source = existing?.desktop ?? desktop!;
       requireCurrent();
       peer = await source.connect(offer, relay: relay?.host);
       requireCurrent();
@@ -285,6 +300,7 @@ class HostSessions {
         transport,
         relay,
         source,
+        extendDisplay,
         peer,
         DateTime.now().add(leaseDuration),
       );
@@ -310,6 +326,32 @@ class HostSessions {
         }
       }
     }
+  }
+
+  Future<(CapturedDesktop, ExtendDisplay)> _startExtend(
+    DisplaySize? requestedSize,
+    void Function() requireCurrent,
+  ) async {
+    var reason = 'Client display size unavailable or unsupported.';
+    if (requestedSize != null) {
+      try {
+        final desktop = await capture.start(
+          DisplayMode.extend,
+          null,
+          extendSize: requestedSize,
+        );
+        return (desktop, ExtendDisplay(requestedSize));
+      } on LinkException catch (failure) {
+        if (failure.status != 409) rethrow;
+        reason = failure.message;
+      }
+    }
+    requireCurrent();
+    final desktop = await capture.start(DisplayMode.extend, null);
+    return (
+      desktop,
+      ExtendDisplay(DisplaySize.fallback, fallbackReason: reason),
+    );
   }
 
   void _finishAttempt(_SessionAttempt attempt) {
@@ -362,6 +404,7 @@ class _HostSession {
     this.transport,
     this.relay,
     this.desktop,
+    this.extendDisplay,
     this.peer,
     this.deadline,
   );
@@ -373,6 +416,7 @@ class _HostSession {
   final LinkTransport transport;
   final UsbRelayLease? relay;
   final CapturedDesktop desktop;
+  final ExtendDisplay? extendDisplay;
   final HostPeer peer;
   DateTime deadline;
 

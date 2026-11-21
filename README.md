@@ -7,11 +7,12 @@ Use an Android phone as a display for a Windows or macOS computer over a local n
 Install Go 1.23 or later when building either desktop host. The host build bundles the USB media relay.
 
 - Android receiver: `flutter build apk --debug`.
+- iOS receiver: `flutter build ios --no-codesign`. Use a signed build for device testing.
 - macOS host: `flutter build macos`. macOS 13 or later with Screen Recording permission is required for ScreenCaptureKit. Extend uses the private `CGVirtualDisplay` interface, so test each proposed macOS version and hardware configuration before listing it as supported.
-- Windows host: `flutter build windows`. Mirror uses Windows Graphics Capture. Extend requires the Aedux IddCx driver on Windows 11. Build `windows/virtual_display_driver/IddSampleDriver.vcxproj` with the Windows Driver Kit using the matching architecture. For distribution, submit the driver package for Microsoft signing. Run `install_aedux_display.exe path\to\IddSampleDriver.inf` from an elevated prompt with the signed package, and restart if the installer returns exit code 3010. The host app runs as a normal user. Its driver handle owns the virtual monitor.
+- Windows host: `flutter build windows`. Mirror uses Windows Graphics Capture. Extend requires the Aedux IddCx driver on Windows 11. Build `windows/virtual_display_driver/IddSampleDriver.vcxproj` with the Windows Driver Kit using the matching architecture. For distribution, submit the driver package for Microsoft signing. Set `AEVRO_SIGNED_DRIVER_DIR` to the signed, architecture-matched package before configuring a clean Windows release build. The build includes the package in `driver/` alongside the installer. Run `install_aedux_display.exe path\to\IddSampleDriver.inf` from an elevated prompt with the signed package, and restart if the installer returns exit code 3010. The host app runs as a normal user. Its driver handle owns the virtual monitor.
 - Run `flutter analyze` and `flutter test`. The pairing and session tests use loopback networking.
 
-Open the host and select **Show pairing code**. Use **Scan pairing code** or enter the address and full code on Android. Approve the phone on the host, then choose **Mirror** or **Extend** on Android. Discovery uses UDP 42618 and pairing/signaling uses HTTPS on TCP 42617. The Wi-Fi network also needs to allow peer-to-peer WebRTC traffic. If discovery fails, use the QR or manual connection. Extend uses a fixed 1920 × 1080 workspace throughout the session. The Mac virtual monitor uses a 2× HiDPI backing display and captures it at 1920 × 1080.
+Open the host and select **Show pairing code**. Use **Scan pairing code** or enter the address and full code on Android. Approve the phone on the host, then choose **Mirror** or **Extend** on Android. Discovery uses UDP 42618 and pairing/signaling uses HTTPS on TCP 42617. The Wi-Fi network also needs to allow peer-to-peer WebRTC traffic. If discovery fails, use the QR or manual connection. Extend keeps the same virtual monitor throughout the session, including reconnects.
 
 ## USB tethering
 
@@ -29,13 +30,15 @@ For release verification, test Mirror and Extend on a physical phone with Wi-Fi 
 4. Record OS build, CPU architecture, Android hardware, negotiated resolution, and measured fps. Compare 4K Mirror and 1080p Extend against baseline `4638bce` using the same physical receiver, network, and motion sequence. Film the source and receiver together with a high-speed camera to measure p50 and p95 glass-to-glass latency. The targets are 1080p at 60 fps on capable devices and under 80 ms on the test network.
 5. For macOS, archive in Xcode with a Developer ID team and hardened runtime. Export the signed host app for direct distribution. Verify signing, submit the archive with `xcrun notarytool submit <zip> --keychain-profile <profile> --wait`, and staple the app with `xcrun stapler staple <app>` before creating the download archive. Check the final archive on a clean Mac. The Mac App Store requires public APIs.
 
-A production Windows driver signature and macOS Developer ID credentials are required to complete distribution. Publish the compatibility matrix after the native release checks pass. Dynamic resizing is a v1 stretch item after fixed-resolution Windows Extend is validated. Linux host support starts in v2.
+A production Windows driver signature and macOS Developer ID credentials are required to complete distribution. Publish the compatibility matrix after the native release checks pass. Linux host support starts in v2.
 
-## Stream resolution
+## Display settings
 
-Choose **Stream resolution** in Display settings or during an active session on the computer. The setting caps the video at 1080p, 720p, or 540p and is saved on the host. Try 720p if Mirror or Extend feels slow. Extend keeps the same desktop workspace.
+**Extend monitor size** defaults to **Match client display**. Android reports the active physical display mode. iOS reports the screen’s native bounds. The host uses those pixels in landscape, or uses the saved width and height from **Custom size**. The choice applies when a new Extend session starts. The host shows the virtual monitor size, the video target, and any fallback to 1920 × 1080. Odd video edges round down by one pixel. WebRTC may lower the delivered resolution as conditions change. On Windows, update to the size-aware driver to use client-matched or custom dimensions.
 
-For a live check, switch through all three presets and back to 1080p in both modes. Confirm the frame size changes on the receiver while the session stays connected. Compare 1080p and 720p with the same motion, receiver, and network using the release check above.
+**Mirror stream resolution** caps Mirror at 1080p, 720p, or 540p. Switch presets during a Mirror session to verify that the frame size changes while the session stays connected.
+
+For an Extend release check, use Android and iOS phones with different display sizes on each host, including a panel above 1080p and one with an odd edge. Compare OS display dimensions, the host’s video target, and decoded frame dimensions in receiver diagnostics. Repeat with a custom portrait size, then rotate and reconnect. Confirm that window placement and monitor size survive. Test fallback with an older client and, on Windows, the legacy driver before and after upgrading it. Run the same motion sequence at native size and custom 1920 × 1080 over Wi-Fi and USB. Record delivered fps, bitrate, and dropped frames.
 
 ## Streaming diagnostics
 
@@ -43,9 +46,7 @@ Profile and debug builds log interval summaries. Read Android receiver logs via 
 
 ### macOS Extend latency trial
 
-Run the Mac host with `flutter run -d macos --profile` for the default 2× backing. For the 1× trial, run `flutter run -d macos --profile --dart-define=AEDUX_EXTEND_1X=true`. Start a new Extend session after changing the flag. Check the host log for `Extend 1x trial accepted` and confirm the reported workspace and backing are both 1920 × 1080. The default build should report a 1920 × 1080 workspace and 3840 × 2160 backing. If the trial reports a fallback, record it as unavailable and use the resulting session only for 2× measurements.
-
-Use a physical Android receiver in profile mode. Compare Mirror, Extend at 2×, and Extend at 1× with a 1080p cap and a 60 fps target. Repeat both Extend runs at 720p60. Keep the Mac, phone, network, and motion sequence fixed. For Extend, put matching timing markers driven by the same Mac clock on the Mac’s physical screen and the virtual workspace. Film the physical screen and the phone for at least 30 transitions per run. Record median and p95 delay, host CPU, delivered fps, freezes, and text legibility. Also exercise live resolution changes and reconnect during the 1× trial.
+The fixed-size fallback uses the existing macOS 2× backing at a 1920 × 1080 video target. To compare against the 1× fallback, run `flutter run -d macos --profile --dart-define=AEDUX_EXTEND_1X=true` and connect from an older client that omits display dimensions. Check for `Extend size accepted` and confirm the reported backing and workspace are both 1920 × 1080. Record whether the fallback used 1× or 2× before comparing measurements.
 
 The Mac reports p50 and p95 for WindowServer display time to capture callback and capture callback to WebRTC handoff. Check sender queue delay, encoder and decoder names, Android jitter-buffer target and minimum, and freezes where WebRTC exposes them. Keep the under-80-ms target. Consider a future 1× option if the trial saves at least 17 ms at p95 without reducing delivered fps or adding freezes.
 
@@ -74,6 +75,6 @@ Release checks still need these setups.
 
 - **Windows 11 host with WDK, IddCx driver, and Android receiver.** Build the host and driver, then exercise GPU scaling, CPU fallback, readback saturation, resize, and repeated start/stop. The final frame must arrive after an idle period, stale frames must be discarded, and the virtual monitor must disappear after the lease ends.
 - **Compatible macOS USB network adapter and physical Android receiver.** Run Mirror and Extend with Wi-Fi on and off. Verify relay-only traffic on the cable and recovery after unplug, reconnect, and a changed DHCP address. The workspace must survive recovery within 45 seconds and be removed after expiry.
-- **Physical Android receiver and timing camera for both hosts.** Check the short screen timeout while connected and reconnecting, gesture reveal, rotation or fold, live presets, and window positions. Run matched 1080p60 Mirror and Extend and 720p60 Extend. Soak 1080p60 Extend for 60 minutes and film at least 30 transitions near each end. Record p50/p95 latency, FPS, freezes, CPU, memory, and stage timings. Check the under-80-ms target and investigate a repeatable p95 regression of at least 17 ms, lower delivered FPS, additional freezes, or sustained memory growth.
+- **Physical Android receiver and timing camera for both hosts.** Check the short screen timeout while connected and reconnecting, gesture reveal, rotation or fold, live Mirror presets, and window positions. Run matched 1080p60 Mirror and Extend and 720p60 Extend. Soak 1080p60 Extend for 60 minutes and film at least 30 transitions near each end. Record p50/p95 latency, FPS, freezes, CPU, memory, and stage timings. Check the under-80-ms target and investigate a repeatable p95 regression of at least 17 ms, lower delivered FPS, additional freezes, or sustained memory growth.
 
 The Windows driver derives from Microsoft's MIT-licensed [Indirect Display sample](https://github.com/microsoft/Windows-driver-samples/tree/d5569c08aa2818c6240744bb47a00f67f20fdb54/video/IndirectDisplay). Its license is included with the driver source.

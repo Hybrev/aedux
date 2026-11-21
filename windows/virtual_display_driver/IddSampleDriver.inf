@@ -10,7 +10,7 @@ Class = Display
 ClassVer = 2.0
 Provider=%ManufacturerName%
 CatalogFile=IddSampleDriver.cat
-DriverVer= ; TODO: set DriverVer in stampinf property pages
+DriverVer=11/21/2026,1.1.0.0
 
 [Manufacturer]
 %ManufacturerName%=Standard,NT$ARCH$.10.0...22000

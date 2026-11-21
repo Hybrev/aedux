@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../platform/desktop_capture.dart';
 import '../platform/usb_tether.dart';
+import 'display_size.dart';
 import 'local_link.dart';
 import 'host_pairing.dart';
 import 'host_requests.dart';
@@ -13,6 +14,7 @@ import 'host_sessions.dart';
 export 'host_pairing.dart' show PairRequest;
 
 const _hostSettings = 'host-settings';
+const _extendSettings = 'extend-display';
 
 class HostService extends ChangeNotifier {
   HostService(
@@ -51,6 +53,7 @@ class HostService extends ChangeNotifier {
       transport,
       mirrorSource,
       _resolution,
+      _customExtendSize,
     ),
   );
   List<String> addresses = [];
@@ -69,6 +72,14 @@ class HostService extends ChangeNotifier {
   bool _updatingResolution = false;
   bool _resolutionUnsaved = false;
   String? _resolutionError;
+  DisplaySize? _customExtendSize;
+  bool _savingExtendSize = false;
+  String? _extendSizeError;
+
+  DisplaySize? get customExtendSize => _customExtendSize;
+  ExtendDisplay? get activeExtendDisplay => _sessions.activeExtendDisplay;
+  bool get savingExtendSize => _savingExtendSize;
+  String? get extendSizeError => _extendSizeError;
 
   Map<String, String> get paired => _pairing.paired;
   PairRequest? get pairing => _pairing.pairing;
@@ -100,6 +111,16 @@ class HostService extends ChangeNotifier {
         _resolution = StreamResolution.p1080;
       } on FileSystemException {
         _resolution = StreamResolution.p1080;
+      }
+      try {
+        final settings = await store.read(_extendSettings);
+        _customExtendSize = DisplaySize.parse(settings['customSize']);
+      } on FormatException {
+        _customExtendSize = null;
+      } on TypeError {
+        _customExtendSize = null;
+      } on FileSystemException {
+        _customExtendSize = null;
       }
       addresses = loopbackOnly
           ? [InternetAddress.loopbackIPv4.address]
@@ -165,10 +186,27 @@ class HostService extends ChangeNotifier {
     if (!_closed) notifyListeners();
   }
 
+  Future<void> saveExtendSize(DisplaySize? size) async {
+    if (_closed || !listening || _savingExtendSize) return;
+    _savingExtendSize = true;
+    _extendSizeError = null;
+    _notify();
+    try {
+      await store.write(_extendSettings, {'customSize': size?.toJson()});
+      _customExtendSize = size;
+    } catch (_) {
+      _extendSizeError = 'Could not save the Extend monitor size.';
+    } finally {
+      _savingExtendSize = false;
+      _notify();
+    }
+  }
+
   Future<void> selectResolution(StreamResolution resolution) async {
     if (_closed ||
         !listening ||
         busy ||
+        activeMode == DisplayMode.extend ||
         _updatingResolution ||
         (resolution == _resolution && !_resolutionUnsaved)) {
       return;

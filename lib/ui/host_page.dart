@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../platform/desktop_capture.dart';
+import '../session/display_size.dart';
 import '../session/host_service.dart';
 import '../session/local_link.dart';
 import 'host_pairing.dart';
@@ -171,6 +172,7 @@ class _HostSettings extends StatelessWidget {
                 ),
               ),
             ),
+          _ExtendMonitorSettings(host),
           _StreamResolutionSelector(host),
           const Divider(),
           Text('Connection', style: type.labelLarge),
@@ -219,7 +221,16 @@ class _ActiveSession extends StatelessWidget {
           label: 'USB address',
           value: host.usb.address ?? 'Waiting for the USB tether',
         ),
-      _StreamResolutionSelector(host),
+      if (mode == DisplayMode.mirror) _StreamResolutionSelector(host),
+      if (host.activeExtendDisplay case final display?) ...[
+        _SessionDetail(
+          label: 'Virtual monitor',
+          value: '${display.monitor} px',
+        ),
+        _SessionDetail(label: 'Video target', value: '${display.video} px'),
+        if (display.fallbackReason case final reason?)
+          StatusText('Using 1920 × 1080. $reason', icon: Icons.info_outline),
+      ],
       const SizedBox(height: 8),
       CloudButton(onPressed: host.endSession, child: const Text('Disconnect')),
     ],
@@ -296,6 +307,159 @@ class _UsbAdapterSettings extends StatelessWidget {
   }
 }
 
+class _ExtendMonitorSettings extends StatelessWidget {
+  const _ExtendMonitorSettings(this.host);
+
+  final HostService host;
+
+  Future<void> _editSize(BuildContext context) async {
+    final size = await showDialog<DisplaySize>(
+      context: context,
+      builder: (_) => _CustomMonitorSizeDialog(host.customExtendSize),
+    );
+    if (size != null && context.mounted) await host.saveExtendSize(size);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final custom = host.customExtendSize;
+    final enabled = host.listening && !host.busy && !host.savingExtendSize;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 8,
+      children: [
+        InputDecorator(
+          decoration: InputDecoration(
+            labelText: 'Extend monitor size',
+            enabled: enabled,
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<bool>(
+              value: custom != null,
+              isExpanded: true,
+              onChanged: enabled
+                  ? (useCustom) {
+                      if (useCustom == true) {
+                        _editSize(context);
+                      } else if (useCustom == false) {
+                        host.saveExtendSize(null);
+                      }
+                    }
+                  : null,
+              items: const [
+                DropdownMenuItem(
+                  value: false,
+                  child: Text('Match client display'),
+                ),
+                DropdownMenuItem(value: true, child: Text('Custom size')),
+              ],
+            ),
+          ),
+        ),
+        if (custom != null)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: CloudButton(
+              variant: CloudButtonVariant.text,
+              onPressed: enabled ? () => _editSize(context) : null,
+              child: Text('Edit $custom px'),
+            ),
+          ),
+        if (host.savingExtendSize)
+          Semantics(
+            liveRegion: true,
+            child: const Text('Saving monitor size…'),
+          ),
+        if (host.extendSizeError case final error?)
+          Semantics(
+            liveRegion: true,
+            child: StatusText(error, icon: Icons.error_outline),
+          ),
+      ],
+    );
+  }
+}
+
+class _CustomMonitorSizeDialog extends StatefulWidget {
+  const _CustomMonitorSizeDialog(this.initialSize);
+
+  final DisplaySize? initialSize;
+
+  @override
+  State<_CustomMonitorSizeDialog> createState() =>
+      _CustomMonitorSizeDialogState();
+}
+
+class _CustomMonitorSizeDialogState extends State<_CustomMonitorSizeDialog> {
+  late final _width = TextEditingController(
+    text: '${(widget.initialSize ?? DisplaySize.fallback).width}',
+  );
+  late final _height = TextEditingController(
+    text: '${(widget.initialSize ?? DisplaySize.fallback).height}',
+  );
+  String? _error;
+
+  void _save() {
+    final size = DisplaySize.parse({
+      'width': int.tryParse(_width.text.trim()),
+      'height': int.tryParse(_height.text.trim()),
+    });
+    if (size == null) {
+      setState(
+        () => _error =
+            'Enter 320 to 4096 pixels per side, up to 8,847,360 total pixels.',
+      );
+      return;
+    }
+    Navigator.pop(context, size);
+  }
+
+  @override
+  void dispose() {
+    _width.dispose();
+    _height.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Custom monitor size'),
+    scrollable: true,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 12,
+      children: [
+        TextField(
+          controller: _width,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'Width in pixels'),
+          keyboardType: TextInputType.number,
+          textInputAction: TextInputAction.next,
+        ),
+        TextField(
+          controller: _height,
+          decoration: const InputDecoration(labelText: 'Height in pixels'),
+          keyboardType: TextInputType.number,
+          onSubmitted: (_) => _save(),
+        ),
+        if (_error case final error?)
+          Semantics(
+            liveRegion: true,
+            child: StatusText(error, icon: Icons.error_outline),
+          ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(onPressed: _save, child: const Text('Save')),
+    ],
+  );
+}
+
 class _StreamResolutionSelector extends StatelessWidget {
   const _StreamResolutionSelector(this.host);
 
@@ -309,10 +473,10 @@ class _StreamResolutionSelector extends StatelessWidget {
       spacing: 8,
       children: [
         Semantics(
-          label: 'Stream resolution',
+          label: 'Mirror stream resolution',
           child: InputDecorator(
             decoration: InputDecoration(
-              labelText: 'Stream resolution',
+              labelText: 'Mirror stream resolution',
               enabled: enabled,
             ),
             child: DropdownButtonHideUnderline(

@@ -3,7 +3,8 @@
 
 @interface VirtualDisplay : NSObject
 - (BOOL)canExtend;
-- (void)createWithTrial:(BOOL)trial result:(FlutterResult)result;
+- (void)createWithWidth:(NSNumber *)width height:(NSNumber *)height
+                  trial:(BOOL)trial result:(FlutterResult)result;
 - (void)remove;
 - (CGSize)captureSizeForSource:(NSString *)sourceID diagnostics:(BOOL)diagnostics;
 @end

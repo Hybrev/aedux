@@ -1,12 +1,27 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import 'display_size.dart';
 import 'local_link.dart';
 import 'paired_host.dart';
 import 'peer.dart';
 import 'video_diagnostics.dart';
+
+const _displayChannel = MethodChannel('aedux/client_display');
+
+Future<DisplaySize?> _readClientDisplay() async {
+  try {
+    final pixels = await _displayChannel.invokeMethod<Object?>('physicalSize');
+    return DisplaySize.parse(pixels)?.landscape;
+  } on MissingPluginException {
+    return null;
+  } on PlatformException {
+    return null;
+  }
+}
 
 enum ReceiverState { idle, connecting, connected, reconnecting, failed }
 
@@ -116,6 +131,9 @@ class ReceiverSession extends ChangeNotifier {
           .toList();
       if (h264.isNotEmpty) await transceiver.setCodecPreferences(h264);
 
+      final clientDisplay = mode == DisplayMode.extend && !resume
+          ? await _readClientDisplay()
+          : null;
       final offer = await localDescription(next, await next.createOffer());
       if (relay != null) requireUsbCandidates(offer, host.host.address);
       if (generation != _generation) return;
@@ -124,6 +142,7 @@ class ReceiverSession extends ChangeNotifier {
         'mode': mode.name,
         'resume': resume,
         'offer': offer,
+        'clientDisplay': ?clientDisplay?.toJson(),
         'ticket': ?ticket,
       }, token: host.token);
       if (generation != _generation) {

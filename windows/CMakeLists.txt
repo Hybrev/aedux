@@ -80,6 +80,16 @@ set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
 install(TARGETS ${BINARY_NAME} install_aedux_display RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
 
+set(AEVRO_SIGNED_DRIVER_DIR "$ENV{AEVRO_SIGNED_DRIVER_DIR}" CACHE PATH
+  "Directory containing the architecture-matched signed virtual display package")
+if(AEVRO_SIGNED_DRIVER_DIR)
+  install(FILES
+    "${AEVRO_SIGNED_DRIVER_DIR}/IddSampleDriver.inf"
+    "${AEVRO_SIGNED_DRIVER_DIR}/IddSampleDriver.cat"
+    "${AEVRO_SIGNED_DRIVER_DIR}/IddSampleDriver.dll"
+    DESTINATION "${CMAKE_INSTALL_PREFIX}/driver" COMPONENT Runtime)
+endif()
+
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/runner/aedux-usb-relay.exe"
   DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)
 

@@ -11,6 +11,14 @@ static void ExpectSize(int width, int height, int resolution,
 }
 
 int main(void) {
+  assert(AeduxValidMonitorSize(320, 320));
+  assert(AeduxValidMonitorSize(4096, 2160));
+  assert(!AeduxValidMonitorSize(319, 1080));
+  assert(!AeduxValidMonitorSize(4097, 1080));
+  assert(!AeduxValidMonitorSize(4096, 2161));
+  ExpectSize(3200, 1440, AEDUX_NATIVE_RESOLUTION, 3200, 1440);
+  ExpectSize(2556, 1179, AEDUX_NATIVE_RESOLUTION, 2556, 1178);
+  ExpectSize(1179, 2556, AEDUX_NATIVE_RESOLUTION, 1178, 2556);
   ExpectSize(3840, 2160, 1080, 1920, 1080);
   ExpectSize(2160, 3840, 1080, 1080, 1920);
   ExpectSize(3440, 1440, 1080, 1920, 802);

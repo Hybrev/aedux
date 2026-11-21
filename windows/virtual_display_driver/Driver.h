@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "Trace.h"
+#include "../../native/stream_size.h"
 
 namespace Microsoft
 {
@@ -68,14 +69,14 @@ namespace Microsoft
 
             void InitAdapter();
             void FinishInit();
-            NTSTATUS Attach(WDFFILEOBJECT owner);
+            NTSTATUS Attach(WDFFILEOBJECT owner, AeduxFrameSize size);
             void Release(WDFFILEOBJECT owner);
 
         private:
             std::mutex m_sessionMutex;
             IDDCX_MONITOR m_monitor = nullptr;
             WDFFILEOBJECT m_owner = nullptr;
-            bool m_attached = false;
+            bool m_adapterReady = false;
 
         protected:
             WDFDEVICE m_WdfDevice;

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import '../session/display_size.dart';
 import '../session/local_link.dart';
 import '../session/peer.dart';
 import '../session/video_diagnostics.dart';
@@ -80,6 +81,7 @@ class DesktopCapture {
     DisplayMode mode,
     String? mirrorSource, {
     StreamResolution resolution = StreamResolution.p1080,
+    DisplaySize? extendSize,
   }) async {
     if (!await requestScreenAccess()) {
       throw const LinkException(
@@ -89,14 +91,16 @@ class DesktopCapture {
     }
 
     final extend = mode == DisplayMode.extend;
+    final requestedSize = extend ? extendSize : null;
+    final captureResolution = requestedSize == null ? resolution.lines : 0;
     var created = false;
     try {
       final String sourceId;
       if (extend) {
-        final nativeId = await _channel.invokeMethod<String>(
-          'create',
-          Platform.isMacOS ? {'trial1x': _extend1xTrial} : null,
-        );
+        final nativeId = await _channel.invokeMethod<String>('create', {
+          if (requestedSize != null) ...requestedSize.toJson(),
+          if (Platform.isMacOS) 'trial1x': _extend1xTrial,
+        });
         created = nativeId != null;
         if (nativeId == null) {
           throw const LinkException(
@@ -104,7 +108,10 @@ class DesktopCapture {
             409,
           );
         }
-        sourceId = await _waitForVirtualDisplay(nativeId);
+        sourceId = await _waitForVirtualDisplay(
+          nativeId,
+          sized: requestedSize != null,
+        );
       } else {
         final available = await screens();
         if (available.isEmpty) {
@@ -123,7 +130,7 @@ class DesktopCapture {
       if (Platform.isWindows) {
         await _channel.invokeMethod<void>('startCapture', {
           'display': sourceId,
-          'resolution': resolution.lines,
+          'resolution': captureResolution,
           'diagnostics': videoDiagnosticsEnabled,
           'frameRate': captureFrameRate,
         });
@@ -142,7 +149,7 @@ class DesktopCapture {
         await _channel.invokeMethod<void>('startCapture', {
           'display': sourceId,
           'stream': stream.id,
-          'resolution': resolution.lines,
+          'resolution': captureResolution,
           'diagnostics': videoDiagnosticsEnabled,
           'frameRate': captureFrameRate,
         });
@@ -179,7 +186,10 @@ class DesktopCapture {
     }
   }
 
-  Future<String> _waitForVirtualDisplay(String nativeId) async {
+  Future<String> _waitForVirtualDisplay(
+    String nativeId, {
+    required bool sized,
+  }) async {
     for (var attempt = 0; attempt < 24; attempt++) {
       if (Platform.isWindows) {
         final source = await _channel.invokeMethod<String>('virtualScreen');
@@ -194,8 +204,10 @@ class DesktopCapture {
       }
       await Future<void>.delayed(const Duration(milliseconds: 250));
     }
-    throw const LinkException(
-      'The virtual monitor could not be captured. Try Mirror.',
+    throw LinkException(
+      sized
+          ? 'The requested virtual monitor did not become available.'
+          : 'The virtual monitor could not be captured. Try Mirror.',
       409,
     );
   }

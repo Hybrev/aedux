@@ -17,7 +17,7 @@ Environment:
 
 #include "DriverContexts.h"
 #include "DisplayModes.h"
-#include "AeduxDisplayIo.h"
+#include "AevroDisplayIo.h"
 #include "Driver.tmh"
 
 using namespace std;
@@ -158,13 +158,34 @@ _Use_decl_annotations_
 VOID AeduxDeviceControl(WDFDEVICE device, WDFREQUEST request, size_t outputLength,
                         size_t inputLength, ULONG code)
 {
-    if (code != kAeduxAttachDisplay || outputLength != 0 || inputLength != 0)
+    AeduxFrameSize size = {1920, 1080};
+    if (code == kAeduxAttachSizedDisplay && outputLength == 0 &&
+        inputLength == sizeof(AeduxDisplayRequest))
+    {
+        void* buffer = nullptr;
+        const auto status = WdfRequestRetrieveInputBuffer(request, inputLength, &buffer, nullptr);
+        if (!NT_SUCCESS(status))
+        {
+            WdfRequestComplete(request, status);
+            return;
+        }
+        const auto& dimensions = *static_cast<const AeduxDisplayRequest*>(buffer);
+        if (dimensions.version != kAeduxDisplayRequestVersion ||
+            !AeduxValidMonitorSize(dimensions.width, dimensions.height))
+        {
+            WdfRequestComplete(request, STATUS_INVALID_PARAMETER);
+            return;
+        }
+        size = {dimensions.width, dimensions.height};
+    }
+    else if (code != kAeduxAttachDisplay || outputLength != 0 || inputLength != 0)
     {
         WdfRequestComplete(request, STATUS_INVALID_DEVICE_REQUEST);
         return;
     }
     auto* context = WdfObjectGet_IndirectDeviceContextWrapper(device);
-    WdfRequestComplete(request, context->pContext->Attach(WdfRequestGetFileObject(request)));
+    WdfRequestComplete(request, context->pContext->Attach(
+        WdfRequestGetFileObject(request), size));
 }
 
 _Use_decl_annotations_

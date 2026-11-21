@@ -79,9 +79,28 @@ void IndirectDeviceContext::InitAdapter()
 void IndirectDeviceContext::FinishInit()
 {
     std::lock_guard<std::mutex> guard(m_sessionMutex);
+    m_adapterReady = true;
+}
+
+NTSTATUS IndirectDeviceContext::Attach(WDFFILEOBJECT owner, AeduxFrameSize size)
+{
+    std::lock_guard<std::mutex> guard(m_sessionMutex);
+    if (owner == nullptr || !m_adapterReady)
+    {
+        return STATUS_DEVICE_NOT_READY;
+    }
+    if (m_owner != nullptr)
+    {
+        return m_owner == owner ? STATUS_SUCCESS : STATUS_DEVICE_BUSY;
+    }
     if (m_monitor != nullptr)
     {
-        return;
+        const auto status = IddCxMonitorDeparture(m_monitor);
+        if (!NT_SUCCESS(status))
+        {
+            return status;
+        }
+        m_monitor = nullptr;
     }
 
     WDF_OBJECT_ATTRIBUTES attributes;
@@ -99,40 +118,25 @@ void IndirectDeviceContext::FinishInit()
 
     IDARG_IN_MONITORCREATE request = {&attributes, &info};
     IDARG_OUT_MONITORCREATE result = {};
-    if (NT_SUCCESS(IddCxMonitorCreate(m_Adapter, &request, &result)))
+    const auto created = IddCxMonitorCreate(m_Adapter, &request, &result);
+    if (!NT_SUCCESS(created))
     {
-        auto* context = WdfObjectGet_IndirectMonitorContextWrapper(result.MonitorObject);
-        context->pContext = new IndirectMonitorContext(result.MonitorObject);
-        m_monitor = result.MonitorObject;
+        return created;
     }
-}
 
-NTSTATUS IndirectDeviceContext::Attach(WDFFILEOBJECT owner)
-{
-    std::lock_guard<std::mutex> guard(m_sessionMutex);
-    if (owner == nullptr || m_monitor == nullptr)
-    {
-        return STATUS_DEVICE_NOT_READY;
-    }
-    if (m_owner != nullptr)
-    {
-        return m_owner == owner ? STATUS_SUCCESS : STATUS_DEVICE_BUSY;
-    }
-    if (m_attached)
-    {
-        const auto status = IddCxMonitorDeparture(m_monitor);
-        if (!NT_SUCCESS(status))
-        {
-            return status;
-        }
-        m_attached = false;
-    }
+    auto* context = WdfObjectGet_IndirectMonitorContextWrapper(result.MonitorObject);
+    context->size = size;
+    context->pContext = new IndirectMonitorContext(result.MonitorObject);
     IDARG_OUT_MONITORARRIVAL arrival = {};
-    const auto status = IddCxMonitorArrival(m_monitor, &arrival);
+    const auto status = IddCxMonitorArrival(result.MonitorObject, &arrival);
     if (NT_SUCCESS(status))
     {
+        m_monitor = result.MonitorObject;
         m_owner = owner;
-        m_attached = true;
+    }
+    else
+    {
+        WdfObjectDelete(result.MonitorObject);
     }
     return status;
 }
@@ -140,10 +144,13 @@ NTSTATUS IndirectDeviceContext::Attach(WDFFILEOBJECT owner)
 void IndirectDeviceContext::Release(WDFFILEOBJECT owner)
 {
     std::lock_guard<std::mutex> guard(m_sessionMutex);
-    if (m_owner == owner && m_attached)
+    if (m_owner == owner && m_monitor != nullptr)
     {
         m_owner = nullptr;
-        m_attached = !NT_SUCCESS(IddCxMonitorDeparture(m_monitor));
+        if (NT_SUCCESS(IddCxMonitorDeparture(m_monitor)))
+        {
+            m_monitor = nullptr;
+        }
     }
 }
 

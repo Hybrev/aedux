@@ -6,10 +6,26 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private var viewerWindow: ViewerWindowController? = null
+    private var clientDisplayChannel: MethodChannel? = null
     private var viewerWindowChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        clientDisplayChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "aedux/client_display"
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                if (call.method == "physicalSize") {
+                    val mode = window.decorView.display?.mode
+                    result.success(mode?.let {
+                        mapOf("width" to it.physicalWidth, "height" to it.physicalHeight)
+                    })
+                } else {
+                    result.notImplemented()
+                }
+            }
+        }
         val viewer = ViewerWindowController(window)
         viewerWindow = viewer
         val channel = MethodChannel(
@@ -36,6 +52,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        clientDisplayChannel?.setMethodCallHandler(null)
+        clientDisplayChannel = null
         viewerWindowChannel?.setMethodCallHandler(null)
         viewerWindowChannel = null
         viewerWindow?.close()

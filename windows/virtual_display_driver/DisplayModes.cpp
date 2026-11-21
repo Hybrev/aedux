@@ -1,10 +1,9 @@
 // Copyright (c) Microsoft Corporation
 
 #include "DisplayModes.h"
+#include "DriverContexts.h"
 
 namespace {
-constexpr DWORD kWidth = 1920;
-constexpr DWORD kHeight = 1080;
 constexpr DWORD kRefreshRate = 60;
 }
 
@@ -62,11 +61,11 @@ NTSTATUS IddSampleParseMonitorDescription(const IDARG_IN_PARSEMONITORDESCRIPTION
 _Use_decl_annotations_
 NTSTATUS IddSampleMonitorGetDefaultModes(IDDCX_MONITOR MonitorObject, const IDARG_IN_GETDEFAULTDESCRIPTIONMODES* pInArgs, IDARG_OUT_GETDEFAULTDESCRIPTIONMODES* pOutArgs)
 {
-    UNREFERENCED_PARAMETER(MonitorObject);
+    const auto size = WdfObjectGet_IndirectMonitorContextWrapper(MonitorObject)->size;
     pOutArgs->DefaultMonitorModeBufferOutputCount = 1;
     if (pInArgs->DefaultMonitorModeBufferInputCount != 0)
     {
-        pInArgs->pDefaultMonitorModes[0] = CreateIddCxMonitorMode(kWidth, kHeight, kRefreshRate);
+        pInArgs->pDefaultMonitorModes[0] = CreateIddCxMonitorMode(size.width, size.height, kRefreshRate);
         pOutArgs->PreferredMonitorModeIdx = 0;
     }
     return STATUS_SUCCESS;
@@ -75,11 +74,11 @@ NTSTATUS IddSampleMonitorGetDefaultModes(IDDCX_MONITOR MonitorObject, const IDAR
 _Use_decl_annotations_
 NTSTATUS IddSampleMonitorQueryModes(IDDCX_MONITOR MonitorObject, const IDARG_IN_QUERYTARGETMODES* pInArgs, IDARG_OUT_QUERYTARGETMODES* pOutArgs)
 {
-    UNREFERENCED_PARAMETER(MonitorObject);
+    const auto size = WdfObjectGet_IndirectMonitorContextWrapper(MonitorObject)->size;
     pOutArgs->TargetModeBufferOutputCount = 1;
     if (pInArgs->TargetModeBufferInputCount != 0)
     {
-        pInArgs->pTargetModes[0] = CreateIddCxTargetMode(kWidth, kHeight, kRefreshRate);
+        pInArgs->pTargetModes[0] = CreateIddCxTargetMode(size.width, size.height, kRefreshRate);
     }
     return STATUS_SUCCESS;
 }

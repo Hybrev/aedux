@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:aedux/platform/desktop_capture.dart';
 import 'package:aedux/platform/usb_tether.dart';
+import 'package:aedux/session/display_size.dart';
 import 'package:aedux/session/host_service.dart';
 import 'package:aedux/session/local_link.dart';
 import 'package:aedux/session/peer.dart';
@@ -12,15 +13,26 @@ class TestCapture extends DesktopCapture {
   final desktop = TestDesktop();
   int starts = 0;
   StreamResolution? startResolution;
+  final extendSizes = <DisplaySize?>[];
+  LinkException? sizedStartFailure;
+  LinkException? fallbackStartFailure;
 
   @override
   Future<CapturedDesktop> start(
     DisplayMode mode,
     String? mirrorSource, {
     StreamResolution resolution = StreamResolution.p1080,
+    DisplaySize? extendSize,
   }) async {
     starts++;
     startResolution = resolution;
+    if (mode == DisplayMode.extend) extendSizes.add(extendSize);
+    if (mode == DisplayMode.extend) {
+      final failure = extendSize == null
+          ? fallbackStartFailure
+          : sizedStartFailure;
+      if (failure != null) throw failure;
+    }
     return desktop;
   }
 
@@ -400,6 +412,136 @@ void main() {
     await restarted.start(loopbackOnly: true);
     expect(restarted.resolution, StreamResolution.p540);
   });
+
+  test(
+    'Extend matches client pixels, preserves its lease, and saves custom size',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'aedux-extend-size-',
+      );
+      final store = LocalStore(directory);
+      addTearDown(() => directory.delete(recursive: true));
+      final token = randomToken();
+      await store.write('devices', {tokenDigest(token): 'Test phone'});
+      final identity = await HostIdentity.load(store);
+      final capture = TestCapture();
+      final host = HostService(store, identity, capture, 'Test computer');
+      addTearDown(() async {
+        await host.shutdown();
+        host.dispose();
+      });
+      await host.start(loopbackOnly: true);
+      final client = LocalClient(
+        HostAddress('127.0.0.1', identity.pin),
+        port: host.localPort!,
+      );
+      addTearDown(client.close);
+
+      Future<void> start(Object? dimensions) async {
+        await client.post('/session/start', {
+          'session': randomToken(),
+          'mode': 'extend',
+          'offer': 'sdp',
+          'clientDisplay': ?dimensions,
+        }, token: token);
+      }
+
+      const phonePixels = {'width': 1179, 'height': 2556};
+      final session = {
+        'session': randomToken(),
+        'mode': 'extend',
+        'offer': 'sdp',
+        'clientDisplay': phonePixels,
+      };
+      await client.post('/session/start', session, token: token);
+      final landscape = DisplaySize.parse(phonePixels)!.landscape;
+      expect(capture.extendSizes, [landscape]);
+      expect(host.activeExtendDisplay?.monitor, landscape);
+      expect(host.activeExtendDisplay?.video.toString(), '2556 × 1178');
+      await client.post('/session/start', {
+        ...session,
+        'resume': true,
+        'clientDisplay': {'width': 3200, 'height': 1440},
+      }, token: token);
+      expect(capture.extendSizes, [landscape]);
+      expect(host.activeExtendDisplay?.monitor, landscape);
+      await host.selectResolution(StreamResolution.p540);
+      expect(capture.desktop.resolutions, isEmpty);
+      await host.endSession();
+
+      for (final dimensions in [
+        null,
+        {'width': 319, 'height': 1080},
+        {'width': 4096, 'height': 4096},
+        {'width': 4097, 'height': 1080},
+        {'width': 3200.0, 'height': 1440},
+      ]) {
+        capture.extendSizes.clear();
+        await start(dimensions);
+        expect(capture.extendSizes, [null]);
+        expect(host.activeExtendDisplay?.monitor, DisplaySize.fallback);
+        expect(
+          host.activeExtendDisplay?.fallbackReason,
+          contains('unavailable'),
+        );
+        await host.endSession();
+      }
+
+      final custom = DisplaySize.parse({'width': 1200, 'height': 1920})!;
+      await host.saveExtendSize(custom);
+      expect(await store.read('extend-display'), {
+        'customSize': custom.toJson(),
+      });
+      capture.extendSizes.clear();
+      capture.sizedStartFailure = const LinkException(
+        'Update the display driver.',
+        409,
+      );
+      await start(phonePixels);
+      expect(capture.extendSizes, [custom, null]);
+      expect(host.activeExtendDisplay?.monitor, DisplaySize.fallback);
+      expect(
+        host.activeExtendDisplay?.fallbackReason,
+        'Update the display driver.',
+      );
+      expect(host.customExtendSize, custom);
+      await host.endSession();
+
+      capture.extendSizes.clear();
+      capture.fallbackStartFailure = const LinkException(
+        'Fallback failed.',
+        409,
+      );
+      await expectLater(
+        start(phonePixels),
+        throwsA(
+          isA<LinkException>().having(
+            (failure) => failure.message,
+            'message',
+            'Fallback failed.',
+          ),
+        ),
+      );
+      expect(capture.extendSizes, [custom, null]);
+      expect(host.activeExtendDisplay, isNull);
+      expect(host.busy, isFalse);
+
+      final restarted = HostService(
+        store,
+        identity,
+        TestCapture(),
+        'Restarted',
+      );
+      addTearDown(() async {
+        await restarted.shutdown();
+        restarted.dispose();
+      });
+      await restarted.start(loopbackOnly: true);
+      expect(restarted.customExtendSize, custom);
+      await restarted.saveExtendSize(null);
+      expect(await store.read('extend-display'), {'customSize': null});
+    },
+  );
 
   test(
     'QR and manual codes round-trip with their corresponding certificate pins',

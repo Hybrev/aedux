@@ -150,6 +150,11 @@ class CaptureFrames::Impl {
     check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(), inspectable.put()));
     direct_device_ = inspectable.as<IDirect3DDevice>();
 
+    if (resolution == AEDUX_NATIVE_RESOLUTION &&
+        (!AeduxValidMonitorSize(size_.Width, size_.Height) || !ApplyResolution(resolution))) {
+      winrt::throw_hresult(E_FAIL);
+    }
+
     try {
       pool_ = Direct3D11CaptureFramePool::CreateFreeThreaded(
           direct_device_, kCaptureFormat, kCaptureBuffers, size_);

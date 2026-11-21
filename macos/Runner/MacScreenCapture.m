@@ -47,8 +47,10 @@ static FlutterError *CaptureEnded(void) {
             frameRate:(int)frameRate
            diagnostics:(BOOL)diagnostics
               result:(FlutterResult)result {
-  if (!AeduxValidResolution(resolution)) {
-    result(ResolutionError(@"Choose 1080p, 720p, or 540p."));
+  if (!AeduxValidResolution(resolution) &&
+      !(resolution == AEDUX_NATIVE_RESOLUTION &&
+        AeduxValidMonitorSize((int)sourceSize.width, (int)sourceSize.height))) {
+    result(ResolutionError(@"The capture resolution is unsupported."));
     return;
   }
   FlutterWebRTCPlugin *plugin = [FlutterWebRTCPlugin sharedSingleton];

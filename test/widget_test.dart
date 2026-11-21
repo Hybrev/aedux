@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:ui' show DisplayFeature, DisplayFeatureType, DisplayFeatureState;
 
 import 'package:aedux/platform/desktop_capture.dart';
+import 'package:aedux/session/display_size.dart';
 import 'package:aedux/session/host_service.dart';
 import 'package:aedux/session/local_link.dart';
 import 'package:aedux/session/receiver_controller.dart';
@@ -20,6 +21,7 @@ class ResolutionTestHost extends HostService {
 
   bool active = true;
   bool applying = false;
+  DisplaySize? extendSize;
   StreamResolution selected = StreamResolution.p1080;
 
   @override
@@ -31,7 +33,15 @@ class ResolutionTestHost extends HostService {
   @override
   String? get connectedDevice => active ? 'Test phone' : null;
   @override
-  DisplayMode? get activeMode => active ? DisplayMode.extend : null;
+  DisplayMode? get activeMode => active ? DisplayMode.mirror : null;
+  @override
+  DisplaySize? get customExtendSize => extendSize;
+
+  @override
+  Future<void> saveExtendSize(DisplaySize? size) async {
+    extendSize = size;
+    notifyListeners();
+  }
 
   @override
   Future<void> selectResolution(StreamResolution resolution) async {
@@ -84,6 +94,55 @@ void main() {
       expect(find.text('720p'), findsOneWidget);
     },
   );
+
+  testWidgets('Host edits and resets the Extend monitor size', (tester) async {
+    final host = (await tester.runAsync(() async {
+      final directory = await Directory.systemTemp.createTemp(
+        'aedux-extend-view-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final store = LocalStore(directory);
+      return ResolutionTestHost(store, await HostIdentity.load(store))
+        ..active = false;
+    }))!;
+    addTearDown(host.dispose);
+    tester.view.physicalSize = const Size(1200, 960);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(theme: aeduxTheme(), home: HostPage(host)),
+    );
+
+    await tester.tap(find.text('Match client display'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Custom size').hitTestable());
+    await tester.pumpAndSettle();
+    final width = find.byType(TextField).first;
+    final height = find.byType(TextField).last;
+    await tester.enterText(width, '4097');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Enter 320 to 4096'), findsOneWidget);
+    expect(host.customExtendSize, isNull);
+    await tester.enterText(width, '1200');
+    await tester.enterText(height, '1920');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Edit 1200 × 1920 px'), findsOneWidget);
+
+    await tester.tap(find.text('Edit 1200 × 1920 px'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(host.customExtendSize?.toString(), '1200 × 1920');
+
+    await tester.tap(find.text('Custom size'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Match client display').hitTestable());
+    await tester.pumpAndSettle();
+    expect(host.customExtendSize, isNull);
+  });
 
   testWidgets('Pairing actions remain reachable on a narrow cover screen', (
     tester,

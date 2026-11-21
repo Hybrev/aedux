@@ -56,7 +56,20 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
   }
   if (call.method_name() == "create") {
     using CreateResult = aedux::VirtualDisplay::CreateResult;
-    switch (display_.Create()) {
+    const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+    AeduxFrameSize size = {};
+    if (args && !args->empty()) {
+      const auto width = args->find(Value("width"));
+      const auto height = args->find(Value("height"));
+      const auto* w = width == args->end() ? nullptr : std::get_if<int32_t>(&width->second);
+      const auto* h = height == args->end() ? nullptr : std::get_if<int32_t>(&height->second);
+      if (!w || !h || !AeduxValidMonitorSize(*w, *h)) {
+        result.Error("display_size", "Unsupported monitor size.");
+        return;
+      }
+      size = {*w, *h};
+    }
+    switch (display_.Create(size)) {
       case CreateResult::kCreated:
         result.Success(Value(std::string("driver-display")));
         break;
@@ -65,6 +78,9 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
         break;
       case CreateResult::kDriverMissing:
         result.Error("driver_missing", "Install the Aedux virtual display driver or use Mirror.");
+        break;
+      case CreateResult::kDriverUpgrade:
+        result.Error("driver_upgrade", "Update the Aevro virtual display driver to use this monitor size.");
         break;
       case CreateResult::kUnavailable:
         Remove();
@@ -91,16 +107,22 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
     const auto* diagnostics = std::get_if<bool>(field("diagnostics"));
     const auto* frame_rate = std::get_if<int32_t>(field("frameRate"));
     uintptr_t handle = 0;
-    if (source == nullptr || resolution == nullptr || !AeduxValidResolution(*resolution) ||
+    if (source == nullptr || resolution == nullptr ||
+        (*resolution != AEDUX_NATIVE_RESOLUTION && !AeduxValidResolution(*resolution)) ||
         std::from_chars(source->data(), source->data() + source->size(),
                                              handle).ptr != source->data() + source->size() ||
         handle == 0 || capture_) {
       result.Error("capture_source", "The selected display is unavailable.");
       return;
     }
+    const auto monitor = reinterpret_cast<HMONITOR>(handle);
+    if (*resolution == AEDUX_NATIVE_RESOLUTION && display_.FindMonitor() != monitor) {
+      result.Error("display_size", "Windows did not apply the requested monitor size.");
+      return;
+    }
     try {
       capture_ = std::make_unique<WindowsCapture>(
-          reinterpret_cast<HMONITOR>(handle), *resolution,
+          monitor, *resolution,
           frame_rate && *frame_rate == 30 ? 30 : 60, diagnostics && *diagnostics);
       result.Success();
     } catch (...) {

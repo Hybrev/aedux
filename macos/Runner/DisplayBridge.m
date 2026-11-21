@@ -51,7 +51,8 @@
   } else if ([call.method isEqualToString:@"create"]) {
     NSDictionary *arguments = [call.arguments isKindOfClass:NSDictionary.class]
         ? call.arguments : nil;
-    [self.display createWithTrial:[arguments[@"trial1x"] isEqual:@YES] result:result];
+    [self.display createWithWidth:arguments[@"width"] height:arguments[@"height"]
+                            trial:[arguments[@"trial1x"] isEqual:@YES] result:result];
   } else if ([call.method isEqualToString:@"remove"]) {
     [self.display remove];
     result(nil);

@@ -30,7 +30,7 @@
     <ClInclude Include="DriverContexts.h" />
     <ClInclude Include="DisplayModes.h" />
     <ClInclude Include="Trace.h" />
-    <ClInclude Include="AeduxDisplayIo.h" />
+    <ClInclude Include="AevroDisplayIo.h" />
   </ItemGroup>
   <ItemGroup>
     <Inf Include="IddSampleDriver.inf" />

@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <vector>
 
-#include "../virtual_display_driver/AeduxDisplayIo.h"
+#include "../virtual_display_driver/AevroDisplayIo.h"
 
 namespace aedux {
 namespace {
@@ -87,21 +87,27 @@ VirtualDisplay::~VirtualDisplay() { Remove(); }
 
 bool VirtualDisplay::DriverAvailable() { return !FindDriver().path.empty(); }
 
-VirtualDisplay::CreateResult VirtualDisplay::Create() {
+VirtualDisplay::CreateResult VirtualDisplay::Create(AeduxFrameSize requested) {
   if (lease_ != INVALID_HANDLE_VALUE) return CreateResult::kBusy;
   const auto driver = FindDriver();
   if (driver.path.empty()) return CreateResult::kDriverMissing;
   lease_ = CreateFileW(driver.path.c_str(), GENERIC_WRITE,
                        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                        FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (lease_ == INVALID_HANDLE_VALUE) return CreateResult::kUnavailable;
+  const bool sized = requested.width != 0;
+  AeduxDisplayRequest request{kAeduxDisplayRequestVersion, requested.width, requested.height};
   DWORD returned = 0;
-  if (lease_ == INVALID_HANDLE_VALUE ||
-      !DeviceIoControl(lease_, kAeduxAttachDisplay, nullptr, 0, nullptr, 0,
-                       &returned, nullptr)) {
+  if (!DeviceIoControl(lease_, sized ? kAeduxAttachSizedDisplay : kAeduxAttachDisplay,
+                       sized ? &request : nullptr, sized ? sizeof(request) : 0,
+                       nullptr, 0, &returned, nullptr)) {
+    const auto error = GetLastError();
     Remove();
-    return CreateResult::kUnavailable;
+    return sized && (error == ERROR_INVALID_FUNCTION || error == ERROR_NOT_SUPPORTED)
+        ? CreateResult::kDriverUpgrade : CreateResult::kUnavailable;
   }
   instance_id_ = driver.instance_id;
+  size_ = sized ? requested : AeduxFrameSize{1920, 1080};
   return CreateResult::kCreated;
 }
 
@@ -149,6 +155,13 @@ HMONITOR VirtualDisplay::FindMonitor() const {
     source.header.adapterId = path.sourceInfo.adapterId;
     source.header.id = path.sourceInfo.id;
     if (DisplayConfigGetDeviceInfo(&source.header) == ERROR_SUCCESS) {
+      DEVMODEW active_mode = {};
+      active_mode.dmSize = sizeof(active_mode);
+      if (!EnumDisplaySettingsW(source.viewGdiDeviceName, ENUM_CURRENT_SETTINGS, &active_mode) ||
+          active_mode.dmPelsWidth != static_cast<DWORD>(size_.width) ||
+          active_mode.dmPelsHeight != static_cast<DWORD>(size_.height)) {
+        return nullptr;
+      }
       MonitorLookup lookup{source.viewGdiDeviceName, nullptr};
       EnumDisplayMonitors(nullptr, nullptr, FindGdiMonitor,
                           reinterpret_cast<LPARAM>(&lookup));

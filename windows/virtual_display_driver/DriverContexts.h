@@ -21,6 +21,7 @@ struct IndirectDeviceContextWrapper
 struct IndirectMonitorContextWrapper
 {
     IndirectMonitorContext* pContext;
+    AeduxFrameSize size;
 
     void Cleanup()
     {
