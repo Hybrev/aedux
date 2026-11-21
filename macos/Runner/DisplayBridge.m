@@ -42,6 +42,68 @@ static const unsigned int kExtendHeight = 1080;
 @property(nonatomic, readonly) CGDirectDisplayID displayID;
 @end
 
+typedef struct {
+  size_t width;
+  size_t height;
+  size_t backingWidth;
+  size_t backingHeight;
+} ExtendDisplaySize;
+
+static ExtendDisplaySize ReadDisplaySize(CGDirectDisplayID displayID) {
+  ExtendDisplaySize size = {0};
+  CGDisplayModeRef mode = CGDisplayCopyDisplayMode(displayID);
+  if (mode != NULL) {
+    CGRect bounds = CGDisplayBounds(displayID);
+    size.width = (size_t)CGRectGetWidth(bounds);
+    size.height = (size_t)CGRectGetHeight(bounds);
+    size.backingWidth = CGDisplayModeGetPixelWidth(mode);
+    size.backingHeight = CGDisplayModeGetPixelHeight(mode);
+    CGDisplayModeRelease(mode);
+  }
+  return size;
+}
+
+static void LogDisplaySize(NSString *label, ExtendDisplaySize size) {
+  NSLog(@"Aedux macOS %@ workspace=%zux%zu backing=%zux%zu",
+        label, size.width, size.height, size.backingWidth, size.backingHeight);
+}
+
+static id<AeduxVirtualDisplay> CreateExtendDisplay(unsigned int scale) {
+  @try {
+    id<AeduxDisplayDescriptor> descriptor = [[NSClassFromString(@"CGVirtualDisplayDescriptor") alloc] init];
+    descriptor.vendorID = 0x4145;
+    descriptor.productID = 1;
+    // Use a separate identity for the trial so macOS does not restore the HiDPI mode for it.
+    descriptor.serialNum = scale == 1 ? 20 : 1;
+    descriptor.name = @"Aedux";
+    // The larger 1x screen steers macOS toward 1080p instead of its 960x540 default.
+    descriptor.sizeInMillimeters = scale == 1 ? CGSizeMake(500, 282) : CGSizeMake(250, 141);
+    descriptor.maxPixelsWide = kExtendWidth * scale;
+    descriptor.maxPixelsHigh = kExtendHeight * scale;
+    descriptor.queue = dispatch_get_main_queue();
+    descriptor.redPrimary = CGPointMake(0.64, 0.33);
+    descriptor.greenPrimary = CGPointMake(0.30, 0.60);
+    descriptor.bluePrimary = CGPointMake(0.15, 0.06);
+    descriptor.whitePoint = CGPointMake(0.3127, 0.3290);
+
+    id<AeduxVirtualDisplay> display = [(id<AeduxVirtualDisplay>)[NSClassFromString(@"CGVirtualDisplay") alloc]
+        initWithDescriptor:descriptor];
+    id<AeduxDisplayMode> mode = [(id<AeduxDisplayMode>)[NSClassFromString(@"CGVirtualDisplayMode") alloc]
+        initWithWidth:kExtendWidth height:kExtendHeight refreshRate:60];
+    id<AeduxDisplaySettings> settings = [[NSClassFromString(@"CGVirtualDisplaySettings") alloc] init];
+    if (display != nil && mode != nil && settings != nil) {
+      settings.hiDPI = scale == 2;
+      settings.modes = @[mode];
+      if ([display applySettings:settings] && display.displayID != kCGNullDirectDisplay) {
+        return display;
+      }
+    }
+  } @catch (NSException *exception) {
+    NSLog(@"Aedux virtual display failed: %@", exception.name);
+  }
+  return nil;
+}
+
 @interface DisplayBridge ()
 @property(nonatomic, strong) id<AeduxVirtualDisplay> display;
 @property(nonatomic, strong) MacScreenCapture *capture;
@@ -88,7 +150,9 @@ static const unsigned int kExtendHeight = 1080;
     }
     result(screens);
   } else if ([call.method isEqualToString:@"create"]) {
-    [self create:result];
+    NSDictionary *arguments = [call.arguments isKindOfClass:NSDictionary.class]
+        ? call.arguments : nil;
+    [self createWithTrial:[arguments[@"trial1x"] isEqual:@YES] result:result];
   } else if ([call.method isEqualToString:@"remove"]) {
     _display = nil;
     result(nil);
@@ -97,11 +161,19 @@ static const unsigned int kExtendHeight = 1080;
     NSString *sourceID = arguments[@"display"];
     BOOL isVirtual = _display != nil &&
         [sourceID isEqualToString:[NSString stringWithFormat:@"%u", _display.displayID]];
-    CGSize output = isVirtual ? CGSizeMake(kExtendWidth, kExtendHeight) : CGSizeZero;
+    if (isVirtual && [arguments[@"diagnostics"] boolValue]) {
+      LogDisplaySize(@"Extend capture", ReadDisplaySize(_display.displayID));
+    }
+    CGSize sourceSize = isVirtual ? CGSizeMake(kExtendWidth, kExtendHeight) : CGSizeZero;
     [self.capture startDisplay:sourceID stream:arguments[@"stream"]
-                    outputSize:output
+                    sourceSize:sourceSize
+                     resolution:[arguments[@"resolution"] intValue]
                       frameRate:[arguments[@"frameRate"] intValue] == 30 ? 30 : 60
                      diagnostics:[arguments[@"diagnostics"] boolValue]
+                         result:result];
+  } else if ([call.method isEqualToString:@"setResolution"]) {
+    NSNumber *resolution = call.arguments;
+    [self.capture setResolution:[resolution isKindOfClass:NSNumber.class] ? resolution.intValue : 0
                          result:result];
   } else if ([call.method isEqualToString:@"stopCapture"]) {
     [self.capture stop:result];
@@ -165,51 +237,60 @@ static const unsigned int kExtendHeight = 1080;
                              details:nil];
 }
 
-- (void)create:(FlutterResult)result {
-  if (_display != nil || ![self canExtend]) {
+- (void)createWithTrial:(BOOL)trial result:(FlutterResult)result {
+  if (self.display != nil || ![self canExtend]) {
     result([FlutterError errorWithCode:@"display_unavailable"
                                message:@"Extend is unavailable on this Mac."
                                details:nil]);
     return;
   }
 
-  @try {
-
-    id<AeduxDisplayDescriptor> descriptor = [[NSClassFromString(@"CGVirtualDisplayDescriptor") alloc] init];
-    descriptor.vendorID = 0x4145;
-    descriptor.productID = 1;
-    // Stable identity helps macOS restore the display arrangement across sessions.
-    descriptor.serialNum = 1;
-    descriptor.name = @"Aedux";
-    descriptor.sizeInMillimeters = CGSizeMake(250, 141);
-    // Use a 2× backing mode so WindowServer chooses a 1920×1080 workspace
-    // without a display configuration transaction that can retain the monitor.
-    descriptor.maxPixelsWide = kExtendWidth * 2;
-    descriptor.maxPixelsHigh = kExtendHeight * 2;
-    descriptor.queue = dispatch_get_main_queue();
-    descriptor.redPrimary = CGPointMake(0.64, 0.33);
-    descriptor.greenPrimary = CGPointMake(0.30, 0.60);
-    descriptor.bluePrimary = CGPointMake(0.15, 0.06);
-    descriptor.whitePoint = CGPointMake(0.3127, 0.3290);
-
-    id<AeduxVirtualDisplay> display = [(id<AeduxVirtualDisplay>)[NSClassFromString(@"CGVirtualDisplay") alloc]
-        initWithDescriptor:descriptor];
-    id<AeduxDisplayMode> mode = [(id<AeduxDisplayMode>)[NSClassFromString(@"CGVirtualDisplayMode") alloc]
-        initWithWidth:kExtendWidth height:kExtendHeight refreshRate:60];
-    id<AeduxDisplaySettings> settings = [[NSClassFromString(@"CGVirtualDisplaySettings") alloc] init];
-    if (display != nil && mode != nil && settings != nil) {
-      settings.hiDPI = 1;
-      settings.modes = @[mode];
-      if ([display applySettings:settings] && display.displayID != kCGNullDirectDisplay) {
-        _display = display;
-        result([NSString stringWithFormat:@"%u", display.displayID]);
-        return;
-      }
+  if (trial) {
+    self.display = CreateExtendDisplay(1);
+    if (self.display != nil) {
+      [self verifyTrialDisplay:self.display.displayID retries:20 result:result];
+      return;
     }
-  } @catch (NSException *exception) {
-    NSLog(@"Aedux virtual display failed: %@", exception.name);
+    NSLog(@"Aedux macOS Extend 1x trial unavailable: creation failed, trying 2x");
+  }
+  [self createHiDPIDisplay:result];
+}
+
+- (void)verifyTrialDisplay:(CGDirectDisplayID)displayID
+                   retries:(int)retries
+                    result:(FlutterResult)result {
+  if (self.display == nil || self.display.displayID != displayID) {
+    result([FlutterError errorWithCode:@"display_unavailable"
+                               message:@"The virtual display was removed."
+                               details:nil]);
+    return;
+  }
+  ExtendDisplaySize size = ReadDisplaySize(displayID);
+  if (size.width == kExtendWidth && size.height == kExtendHeight &&
+      size.backingWidth == kExtendWidth && size.backingHeight == kExtendHeight) {
+    LogDisplaySize(@"Extend 1x trial accepted", size);
+    result([NSString stringWithFormat:@"%u", displayID]);
+    return;
+  }
+  if (retries > 0) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{
+      [self verifyTrialDisplay:displayID retries:retries - 1 result:result];
+    });
+    return;
   }
 
+  LogDisplaySize(@"Extend 1x trial unavailable, trying 2x", size);
+  self.display = nil;
+  [self createHiDPIDisplay:result];
+}
+
+- (void)createHiDPIDisplay:(FlutterResult)result {
+  self.display = CreateExtendDisplay(2);
+  if (self.display != nil) {
+    result([NSString stringWithFormat:@"%u", self.display.displayID]);
+    return;
+  }
   result([FlutterError errorWithCode:@"display_create_failed"
                              message:@"macOS could not create a virtual display."
                              details:nil]);

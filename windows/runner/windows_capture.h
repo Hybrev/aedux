@@ -11,7 +11,7 @@
 
 class WindowsCapture {
  public:
-  WindowsCapture(HMONITOR monitor, bool mirror, int frame_rate, bool diagnostics);
+  WindowsCapture(HMONITOR monitor, int resolution, int frame_rate, bool diagnostics);
   ~WindowsCapture();
 
   struct SenderStats {
@@ -21,6 +21,8 @@ class WindowsCapture {
   };
 
   static bool IsSupported();
+  bool BeginResolutionUpdate(int resolution);
+  std::optional<bool> PollResolutionUpdate();
   int Answer(const std::string& offer);
   std::optional<std::string> PollAnswer(int id);
   void ClosePeer(int id);

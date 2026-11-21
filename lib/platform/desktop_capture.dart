@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
@@ -8,6 +9,22 @@ import '../session/peer.dart';
 import '../session/video_diagnostics.dart';
 
 const _channel = MethodChannel('aedux/display');
+const _extend1xTrial = kProfileMode && bool.fromEnvironment('AEDUX_EXTEND_1X');
+
+enum StreamResolution {
+  p1080(1080),
+  p720(720),
+  p540(540);
+
+  const StreamResolution(this.lines);
+  final int lines;
+
+  static StreamResolution fromStored(Object? value) => switch (value) {
+    720 => p720,
+    540 => p540,
+    _ => p1080,
+  };
+}
 
 class DesktopScreen {
   const DesktopScreen(this.id, this.name);
@@ -59,7 +76,11 @@ class DesktopCapture {
     }
   }
 
-  Future<CapturedDesktop> start(DisplayMode mode, String? mirrorSource) async {
+  Future<CapturedDesktop> start(
+    DisplayMode mode,
+    String? mirrorSource, {
+    StreamResolution resolution = StreamResolution.p1080,
+  }) async {
     if (!await requestScreenAccess()) {
       throw const LinkException(
         'Allow screen recording on the Mac in Privacy & Security, then reconnect.',
@@ -72,7 +93,10 @@ class DesktopCapture {
     try {
       final String sourceId;
       if (extend) {
-        final nativeId = await _channel.invokeMethod<String>('create');
+        final nativeId = await _channel.invokeMethod<String>(
+          'create',
+          Platform.isMacOS ? {'trial1x': _extend1xTrial} : null,
+        );
         created = nativeId != null;
         if (nativeId == null) {
           throw const LinkException(
@@ -99,7 +123,7 @@ class DesktopCapture {
       if (Platform.isWindows) {
         await _channel.invokeMethod<void>('startCapture', {
           'display': sourceId,
-          'mirror': !extend,
+          'resolution': resolution.lines,
           'diagnostics': videoDiagnosticsEnabled,
           'frameRate': captureFrameRate,
         });
@@ -118,6 +142,7 @@ class DesktopCapture {
         await _channel.invokeMethod<void>('startCapture', {
           'display': sourceId,
           'stream': stream.id,
+          'resolution': resolution.lines,
           'diagnostics': videoDiagnosticsEnabled,
           'frameRate': captureFrameRate,
         });
@@ -185,6 +210,7 @@ const _displayBridgeUnavailable = LinkException(
 
 abstract interface class CapturedDesktop {
   Future<HostPeer> connect(String offer);
+  Future<void> setResolution(StreamResolution resolution);
   Future<void> close();
 }
 
@@ -198,6 +224,7 @@ class _WindowsDesktop implements CapturedDesktop {
   _WindowsDesktop(this.removeDisplay);
 
   final Future<void> Function()? removeDisplay;
+  bool _closed = false;
 
   @override
   Future<HostPeer> connect(String offer) async {
@@ -251,7 +278,28 @@ class _WindowsDesktop implements CapturedDesktop {
   }
 
   @override
+  Future<void> setResolution(StreamResolution resolution) async {
+    if (_closed) throw StateError('Capture closed');
+    final id = await _channel.invokeMethod<int>(
+      'beginResolutionUpdate',
+      resolution.lines,
+    );
+    if (id == null) throw StateError('Resolution update unavailable');
+    while (!_closed) {
+      final applied = await _channel.invokeMethod<bool>(
+        'pollResolutionUpdate',
+        id,
+      );
+      if (applied == true && !_closed) return;
+      if (applied == false) break;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    throw StateError('Resolution update failed');
+  }
+
+  @override
   Future<void> close() async {
+    _closed = true;
     try {
       await _channel.invokeMethod<void>('stopCapture');
     } finally {
@@ -285,6 +333,10 @@ class _MacDesktop implements CapturedDesktop {
       rethrow;
     }
   }
+
+  @override
+  Future<void> setResolution(StreamResolution resolution) =>
+      _channel.invokeMethod<void>('setResolution', resolution.lines);
 
   @override
   Future<void> close() async {

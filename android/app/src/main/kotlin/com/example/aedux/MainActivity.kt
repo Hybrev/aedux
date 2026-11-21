@@ -1,5 +1,6 @@
 package com.example.aedux
 
+import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -10,14 +11,17 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var immersive = false
     private var previousBarsBehavior: Int? = null
+    private var viewerWindowChannel: MethodChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(
+        val channel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "aedux/viewer_window"
-        ).setMethodCallHandler { call, result ->
-            if (call.method != "setImmersive") {
+        )
+        viewerWindowChannel = channel
+        channel.setMethodCallHandler { call, result ->
+            if (call.method != "setImmersive" && call.method != "setKeepScreenOn") {
                 result.notImplemented()
                 return@setMethodCallHandler
             }
@@ -26,9 +30,22 @@ class MainActivity : FlutterActivity() {
                 result.error("invalid_argument", "Expected a Boolean.", null)
                 return@setMethodCallHandler
             }
-            applyViewerImmersiveMode(enabled)
+            when (call.method) {
+                "setImmersive" -> applyViewerImmersiveMode(enabled)
+                "setKeepScreenOn" -> {
+                    if (enabled) window.addFlags(FLAG_KEEP_SCREEN_ON)
+                    else window.clearFlags(FLAG_KEEP_SCREEN_ON)
+                }
+            }
             result.success(null)
         }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        viewerWindowChannel?.setMethodCallHandler(null)
+        viewerWindowChannel = null
+        window.clearFlags(FLAG_KEEP_SCREEN_ON)
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

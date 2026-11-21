@@ -101,8 +101,15 @@ List<String> videoIntervalMetrics(StatsReport current, StatsReport? previous) {
   }
   final fps = values['framesPerSecond'];
   if (fps is num) add('fps', fps, 1);
-  if (current.type == 'outbound-rtp') {
+  final outbound = current.type == 'outbound-rtp';
+  final implementation =
+      values[outbound ? 'encoderImplementation' : 'decoderImplementation'];
+  if (implementation is String && implementation.isNotEmpty) {
+    metrics.add('${outbound ? 'encoder' : 'decoder'}=$implementation');
+  }
+  if (outbound) {
     duration('encode_ms', 'totalEncodeTime', 'framesEncoded');
+    duration('send_queue_ms', 'totalPacketSendDelay', 'packetsSent');
     return metrics;
   }
 
@@ -112,7 +119,20 @@ List<String> videoIntervalMetrics(StatsReport current, StatsReport? previous) {
     add('packet_loss_pct', 100 * lost / (received + lost), 2);
   }
   duration('jitter_buffer_ms', 'jitterBufferDelay', 'jitterBufferEmittedCount');
+  duration(
+    'jitter_target_ms',
+    'jitterBufferTargetDelay',
+    'jitterBufferEmittedCount',
+  );
+  duration(
+    'jitter_minimum_ms',
+    'jitterBufferMinimumDelay',
+    'jitterBufferEmittedCount',
+  );
   duration('decode_ms', 'totalDecodeTime', 'framesDecoded');
   add('frames_dropped', delta('framesDropped'), 0);
+  add('freezes', delta('freezeCount'), 0);
+  final freezeSeconds = delta('totalFreezesDuration');
+  if (freezeSeconds != null) add('freeze_duration_ms', freezeSeconds * 1000, 2);
   return metrics;
 }

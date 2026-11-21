@@ -8,10 +8,14 @@ void main() {
       'packetsReceived': 100,
       'packetsLost': 10,
       'jitterBufferDelay': 1.0,
+      'jitterBufferTargetDelay': 0.8,
+      'jitterBufferMinimumDelay': 0.4,
       'jitterBufferEmittedCount': 50,
       'totalDecodeTime': 0.5,
       'framesDecoded': 50,
       'framesDropped': 2,
+      'freezeCount': 2,
+      'totalFreezesDuration': 0.5,
     });
     final current = StatsReport('video', 'inbound-rtp', 2, {
       'frameWidth': 1920,
@@ -20,18 +24,28 @@ void main() {
       'packetsReceived': 190,
       'packetsLost': 20,
       'jitterBufferDelay': 2.0,
+      'jitterBufferTargetDelay': 1.8,
+      'jitterBufferMinimumDelay': 0.65,
       'jitterBufferEmittedCount': 100,
       'totalDecodeTime': 0.75,
       'framesDecoded': 100,
       'framesDropped': 3,
+      'decoderImplementation': 'hardware decoder',
+      'freezeCount': 3,
+      'totalFreezesDuration': 0.75,
     });
     expect(videoIntervalMetrics(current, previous), [
       '1920x1080',
       'fps=60.0',
+      'decoder=hardware decoder',
       'packet_loss_pct=10.00',
       'jitter_buffer_ms=20.00',
+      'jitter_target_ms=20.00',
+      'jitter_minimum_ms=5.00',
       'decode_ms=5.00',
       'frames_dropped=1',
+      'freezes=1',
+      'freeze_duration_ms=250.00',
     ]);
   });
 
@@ -40,12 +54,14 @@ void main() {
       'framesDropped': 9,
       'framesDecoded': 30,
       'totalDecodeTime': 1.0,
+      'freezeCount': 5,
     });
     final current = StatsReport('video', 'inbound-rtp', 2, {
       'framesPerSecond': 30,
       'framesDropped': 1,
       'framesDecoded': 30,
       'totalDecodeTime': 1.0,
+      'freezeCount': 0,
     });
     expect(videoIntervalMetrics(current, previous), ['fps=30.0']);
     expect(videoIntervalMetrics(current, null), ['fps=30.0']);
@@ -55,21 +71,29 @@ void main() {
     final previous = StatsReport('video', 'outbound-rtp', 1, {
       'totalEncodeTime': 0.5,
       'framesEncoded': 50,
+      'totalPacketSendDelay': 0.5,
+      'packetsSent': 240,
     });
-    final values = {'totalEncodeTime': 1.5, 'framesEncoded': 250};
+    final values = {
+      'encoderImplementation': 'VideoToolbox',
+      'totalEncodeTime': 1.5,
+      'framesEncoded': 250,
+      'totalPacketSendDelay': 1.5,
+      'packetsSent': 640,
+    };
     expect(
       videoIntervalMetrics(
         StatsReport('video', 'outbound-rtp', 2, values),
         previous,
       ),
-      ['encode_ms=5.00'],
+      ['encoder=VideoToolbox', 'encode_ms=5.00', 'send_queue_ms=2.50'],
     );
     expect(
       videoIntervalMetrics(
         StatsReport('reconnected', 'outbound-rtp', 2, values),
         previous,
       ),
-      isEmpty,
+      ['encoder=VideoToolbox'],
     );
   });
 }

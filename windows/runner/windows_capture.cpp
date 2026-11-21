@@ -21,7 +21,7 @@
 #include <utility>
 #include <vector>
 
-#include "../../native/mirror_size.h"
+#include "../../native/stream_size.h"
 #include "libwebrtc.h"
 #include "rtc_video_frame.h"
 
@@ -321,8 +321,8 @@ struct CaptureSignal {
 class FrameSource {
  public:
   FrameSource(scoped_refptr<RTCVideoSource> source, const GraphicsCaptureItem& item,
-              bool mirror, int frame_rate, bool diagnostics)
-      : source_(std::move(source)), mirror_(mirror), diagnostics_(diagnostics),
+              int resolution, int frame_rate, bool diagnostics)
+      : source_(std::move(source)), resolution_(resolution), diagnostics_(diagnostics),
         frame_interval_(std::chrono::microseconds(1000000 / frame_rate)),
         size_(item.Size()) {
     constexpr UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -356,6 +356,20 @@ class FrameSource {
 
   ~FrameSource() { Stop(); }
 
+  bool BeginResolutionUpdate(int resolution) {
+    std::lock_guard lock(signal_->mutex);
+    if (signal_->stopping) return false;
+    resolution_update_ = resolution;
+    resolution_result_.reset();
+    signal_->changed.notify_one();
+    return true;
+  }
+
+  std::optional<bool> PollResolutionUpdate() {
+    std::lock_guard lock(signal_->mutex);
+    return resolution_result_;
+  }
+
  private:
   struct StagingSlot {
     com_ptr<ID3D11Texture2D> texture;
@@ -386,14 +400,20 @@ class FrameSource {
       init_apartment(apartment_type::multi_threaded);
     } catch (const hresult_error&) {
       OutputDebugStringA("Aedux: Windows capture worker could not initialize COM\n");
+      std::lock_guard lock(signal_->mutex);
+      signal_->stopping = true;
+      resolution_result_ = false;
       return;
     }
 
     while (true) {
       bool arrived;
+      std::optional<int> resolution;
       {
         std::unique_lock lock(signal_->mutex);
-        const auto wake = [this] { return signal_->stopping || signal_->frame_arrived; };
+        const auto wake = [this] {
+          return signal_->stopping || signal_->frame_arrived || resolution_update_.has_value();
+        };
         if (slots_[0].sequence || slots_[1].sequence) {
           signal_->changed.wait_for(lock, std::chrono::milliseconds(1), wake);
         } else if (pending_) {
@@ -403,10 +423,13 @@ class FrameSource {
         }
         if (signal_->stopping) break;
         arrived = std::exchange(signal_->frame_arrived, false);
+        resolution = std::exchange(resolution_update_, std::nullopt);
       }
 
+      bool resolution_applied = false;
       try {
         if (arrived) DrainCapture();
+        if (resolution) resolution_applied = ApplyResolution(*resolution);
         DeliverReady();
         if (pending_ && Clock::now() >= next_submission_) {
           for (auto& slot : slots_) {
@@ -423,6 +446,10 @@ class FrameSource {
         slots_ = {};
         scaler_.reset();
         layout_ready_ = false;
+      }
+      if (resolution) {
+        std::lock_guard lock(signal_->mutex);
+        resolution_result_ = resolution_applied;
       }
     }
 
@@ -462,6 +489,57 @@ class FrameSource {
     }
   }
 
+  void AllocateReadback(StagingSlot& slot, AeduxFrameSize size) {
+    auto staging = BgraTexture(size, D3D11_USAGE_STAGING);
+    staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    com_ptr<ID3D11Texture2D> texture;
+    check_hresult(device_->CreateTexture2D(&staging, nullptr, texture.put()));
+    slot.texture = std::move(texture);
+    slot.size = size;
+  }
+
+  void ConfigureLayout(AeduxFrameSize input, AeduxFrameSize output) {
+    std::unique_ptr<VideoScaler> scaler;
+    const bool scaling = input.width != output.width || input.height != output.height;
+    if (scaling) {
+      try {
+        scaler = std::make_unique<VideoScaler>(device_.get(), context_.get(), input, output);
+      } catch (const hresult_error&) {
+        LogCpuFallback();
+      }
+    }
+
+    std::array<StagingSlot, 2> slots;
+    for (auto& slot : slots) AllocateReadback(slot, scaler ? output : input);
+    const auto pixels = static_cast<size_t>(output.width) * output.height;
+    i420_.reserve(pixels * 3 / 2);
+    if (scaling && !scaler) {
+      scaled_bgra_.reserve(pixels);
+      source_columns_.reserve(output.width);
+    }
+    slots_ = std::move(slots);
+    scaler_ = std::move(scaler);
+    source_columns_.clear();
+    input_ = input;
+    output_ = output;
+    layout_ready_ = true;
+  }
+
+  bool ApplyResolution(int resolution) {
+    const auto input = layout_ready_ ? input_ : AeduxFrameSize{size_.Width, size_.Height};
+    const auto output = AeduxStreamSize(input.width, input.height, resolution);
+    if (!output.width || !output.height) return false;
+    try {
+      if (!layout_ready_ || output.width != output_.width || output.height != output_.height) {
+        ConfigureLayout(input, output);
+      }
+      resolution_ = resolution;
+      return true;
+    } catch (...) {
+      return false;
+    }
+  }
+
   void Submit(StagingSlot& slot) {
     auto frame = std::exchange(pending_, Direct3D11CaptureFrame{nullptr});
     const auto surface = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
@@ -472,23 +550,10 @@ class FrameSource {
     const AeduxFrameSize input{
         std::min(size_.Width, static_cast<int>(desc.Width)),
         std::min(size_.Height, static_cast<int>(desc.Height))};
-    const auto output = mirror_ ? AeduxMirrorSize(input.width, input.height)
-                                : AeduxFrameSize{input.width & ~1, input.height & ~1};
+    const auto output = AeduxStreamSize(input.width, input.height, resolution_);
     if (output.width < 2 || output.height < 2) return;
     if (!layout_ready_ || input.width != input_.width || input.height != input_.height) {
-      slots_ = {};
-      scaler_.reset();
-      input_ = input;
-      source_columns_.clear();
-      output_ = output;
-      if (mirror_ && (input.width != output.width || input.height != output.height)) {
-        try {
-          scaler_ = std::make_unique<VideoScaler>(device_.get(), context_.get(), input, output);
-        } catch (const hresult_error&) {
-          LogCpuFallback();
-        }
-      }
-      layout_ready_ = true;
+      ConfigureLayout(input, output);
     }
 
     ID3D11Texture2D* texture = captured.get();
@@ -502,14 +567,9 @@ class FrameSource {
         LogCpuFallback();
       }
     }
-    const auto read_size = gpu_scaled || !mirror_ ? output_ : input_;
-    if (!slot.texture || slot.size.width != read_size.width ||
-        slot.size.height != read_size.height) {
-      auto staging = BgraTexture(read_size, D3D11_USAGE_STAGING);
-      staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-      slot.texture = nullptr;
-      check_hresult(device_->CreateTexture2D(&staging, nullptr, slot.texture.put()));
-      slot.size = read_size;
+    const auto read_size = gpu_scaled ? output_ : input_;
+    if (slot.size.width != read_size.width || slot.size.height != read_size.height) {
+      AllocateReadback(slot, read_size);
     }
     const D3D11_BOX region{0, 0, 0, static_cast<UINT>(read_size.width),
                            static_cast<UINT>(read_size.height), 1};
@@ -612,7 +672,7 @@ class FrameSource {
   }
 
   scoped_refptr<RTCVideoSource> source_;
-  const bool mirror_;
+  int resolution_;
   const bool diagnostics_;
   const std::chrono::microseconds frame_interval_;
   winrt::Windows::Graphics::SizeInt32 size_;
@@ -624,6 +684,8 @@ class FrameSource {
   Direct3D11CaptureFramePool::FrameArrived_revoker arrival_;
   std::shared_ptr<CaptureSignal> signal_ = std::make_shared<CaptureSignal>();
   std::thread worker_;
+  std::optional<int> resolution_update_;
+  std::optional<bool> resolution_result_;
   Direct3D11CaptureFrame pending_{nullptr};
   std::array<StagingSlot, 2> slots_;
   std::unique_ptr<VideoScaler> scaler_;
@@ -649,7 +711,7 @@ class FrameSource {
 
 class WindowsCapture::Impl {
  public:
-  Impl(HMONITOR monitor, bool mirror, int frame_rate, bool diagnostics) {
+  Impl(HMONITOR monitor, int resolution, int frame_rate, bool diagnostics) {
     const auto interop = get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
     GraphicsCaptureItem item{nullptr};
     check_hresult(interop->CreateForMonitor(monitor, guid_of<GraphicsCaptureItem>(), put_abi(item)));
@@ -664,7 +726,7 @@ class WindowsCapture::Impl {
     if (!source) throw std::runtime_error("Could not create a native WebRTC video source");
     track = factory->CreateVideoTrack(source, "aedux-desktop-video");
     if (!track) throw std::runtime_error("Could not create a desktop video track");
-    frames_ = std::make_unique<FrameSource>(source, item, mirror, frame_rate, diagnostics);
+    frames_ = std::make_unique<FrameSource>(source, item, resolution, frame_rate, diagnostics);
   }
 
   ~Impl() {
@@ -679,12 +741,20 @@ class WindowsCapture::Impl {
   std::map<int, std::unique_ptr<Peer>> peers;
   int next_id = 1;
 
+  bool BeginResolutionUpdate(int resolution) {
+    return frames_->BeginResolutionUpdate(resolution);
+  }
+
+  std::optional<bool> PollResolutionUpdate() {
+    return frames_->PollResolutionUpdate();
+  }
+
  private:
   std::unique_ptr<FrameSource> frames_;
 };
 
-WindowsCapture::WindowsCapture(HMONITOR monitor, bool mirror, int frame_rate, bool diagnostics)
-    : impl_(std::make_unique<Impl>(monitor, mirror, frame_rate, diagnostics)) {}
+WindowsCapture::WindowsCapture(HMONITOR monitor, int resolution, int frame_rate, bool diagnostics)
+    : impl_(std::make_unique<Impl>(monitor, resolution, frame_rate, diagnostics)) {}
 WindowsCapture::~WindowsCapture() = default;
 
 bool WindowsCapture::IsSupported() {
@@ -693,6 +763,14 @@ bool WindowsCapture::IsSupported() {
   } catch (...) {
     return false;
   }
+}
+
+bool WindowsCapture::BeginResolutionUpdate(int resolution) {
+  return impl_->BeginResolutionUpdate(resolution);
+}
+
+std::optional<bool> WindowsCapture::PollResolutionUpdate() {
+  return impl_->PollResolutionUpdate();
 }
 
 int WindowsCapture::Answer(const std::string& offer) {

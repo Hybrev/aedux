@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../platform/desktop_capture.dart';
 import '../session/host_service.dart';
 import '../session/local_link.dart';
 import 'host_pairing.dart';
@@ -38,7 +39,7 @@ class HostPage extends StatelessWidget {
             const SizedBox(height: 16),
           ],
           if (device != null && mode != null)
-            _ActiveSession(device: device, mode: mode, onEnd: host.endSession)
+            _ActiveSession(host: host, device: device, mode: mode)
           else
             LayoutBuilder(
               builder: (context, bounds) {
@@ -90,9 +91,7 @@ class _HostDevices extends StatelessWidget {
             : host.busy
             ? 'Updating display session…'
             : 'Waiting for a phone',
-        icon: host.listening && !host.busy
-            ? Icons.phone_android
-            : Icons.sync,
+        icon: host.listening && !host.busy ? Icons.phone_android : Icons.sync,
         detail: host.listening && !host.busy && host.paired.isEmpty
             ? 'Pair a phone before connecting.'
             : null,
@@ -142,18 +141,17 @@ class _HostSettings extends StatelessWidget {
           Text('Display settings', style: type.titleLarge),
           Text('Display mode', style: type.labelLarge),
           Text(
-            host.canExtend
-                ? 'Choose Extend or Mirror on your phone.'
-                : 'Choose Mirror on your phone. Extend is unavailable on this computer.',
+            host.canExtend ? 'Choose Extend or Mirror on your phone.' : 'Choose Mirror on your phone. Extend is unavailable on this computer.',
           ),
           if (host.displays.isNotEmpty)
             InputDecorator(
               decoration: const InputDecoration(labelText: 'Mirror display'),
               child: DropdownButtonHideUnderline(
                 child: DropdownButton<String>(
-                  value: host.displays.any(
-                    (display) => display.id == host.mirrorSource,
-                  )
+                  value:
+                      host.displays.any(
+                        (display) => display.id == host.mirrorSource,
+                      )
                       ? host.mirrorSource
                       : null,
                   hint: const Text('Default display'),
@@ -173,6 +171,7 @@ class _HostSettings extends StatelessWidget {
                 ),
               ),
             ),
+          _StreamResolutionSelector(host),
           const Divider(),
           Text('Connection', style: type.labelLarge),
           const Text('Wi-Fi · Local network'),
@@ -192,14 +191,14 @@ class _HostSettings extends StatelessWidget {
 
 class _ActiveSession extends StatelessWidget {
   const _ActiveSession({
+    required this.host,
     required this.device,
     required this.mode,
-    required this.onEnd,
   });
 
+  final HostService host;
   final String device;
   final DisplayMode mode;
-  final VoidCallback onEnd;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -209,12 +208,90 @@ class _ActiveSession extends StatelessWidget {
       const StatusText('Connected', icon: Icons.check),
       DeviceRow(name: device, icon: Icons.phone_android, detail: 'Receiver'),
       const Divider(),
-      _SessionDetail(label: 'Display mode', value: modeName(mode == DisplayMode.extend)),
+      _SessionDetail(
+        label: 'Display mode',
+        value: modeName(mode == DisplayMode.extend),
+      ),
       const _SessionDetail(label: 'Connection', value: 'Wi-Fi'),
+      _StreamResolutionSelector(host),
       const SizedBox(height: 8),
-      CloudButton(onPressed: onEnd, child: const Text('Disconnect')),
+      CloudButton(onPressed: host.endSession, child: const Text('Disconnect')),
     ],
   );
+}
+
+class _StreamResolutionSelector extends StatelessWidget {
+  const _StreamResolutionSelector(this.host);
+
+  final HostService host;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = host.listening && !host.busy && !host.updatingResolution;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 8,
+      children: [
+        Semantics(
+          label: 'Stream resolution',
+          child: InputDecorator(
+            decoration: InputDecoration(
+              labelText: 'Stream resolution',
+              enabled: enabled,
+            ),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<StreamResolution>(
+                value: host.resolution,
+                isExpanded: true,
+                itemHeight: null,
+                onChanged: enabled
+                    ? (resolution) {
+                        if (resolution != null) {
+                          host.selectResolution(resolution);
+                        }
+                      }
+                    : null,
+                items: [
+                  for (final resolution in StreamResolution.values)
+                    DropdownMenuItem(
+                      value: resolution,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: Text('${resolution.lines}p'),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        Semantics(
+          liveRegion: true,
+          child: Text(
+            host.updatingResolution
+                ? 'Updating stream resolution…'
+                : host.resolutionError ?? 'Maximum video size. The stream may use a lower resolution.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: host.resolutionError == null
+                  ? Theme.of(context).colorScheme.onSurfaceVariant
+                  : Theme.of(context).colorScheme.error,
+            ),
+          ),
+        ),
+        if (host.resolutionUnsaved)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: CloudButton(
+              variant: CloudButtonVariant.text,
+              onPressed: enabled
+                  ? () => host.selectResolution(host.resolution)
+                  : null,
+              child: const Text('Retry saving'),
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 class _SessionDetail extends StatelessWidget {
@@ -228,8 +305,12 @@ class _SessionDetail extends StatelessWidget {
     mainAxisAlignment: MainAxisAlignment.spaceBetween,
     spacing: 12,
     children: [
-      Flexible(child: Text(label, style: const TextStyle(color: graphite))),
-      Flexible(child: Text(value, style: Theme.of(context).textTheme.titleMedium)),
+      Flexible(
+        child: Text(label, style: const TextStyle(color: graphite)),
+      ),
+      Flexible(
+        child: Text(value, style: Theme.of(context).textTheme.titleMedium),
+      ),
     ],
   );
 }

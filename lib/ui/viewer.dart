@@ -82,10 +82,16 @@ class _SessionViewerState extends State<SessionViewer> {
   late bool _panelVisible = widget.state != ReceiverState.connected;
   bool _immersive = false;
 
+  bool _keepsScreenOn(ReceiverState state) =>
+      state == ReceiverState.connected || state == ReceiverState.reconnecting;
+
   @override
   void initState() {
     super.initState();
     if (widget.state == ReceiverState.connected) _enterImmersive();
+    if (_keepsScreenOn(widget.state)) {
+      unawaited(setViewerKeepScreenOn(true));
+    }
   }
 
   void _enterImmersive() {
@@ -98,6 +104,10 @@ class _SessionViewerState extends State<SessionViewer> {
   @override
   void didUpdateWidget(SessionViewer oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final keepsScreenOn = _keepsScreenOn(widget.state);
+    if (keepsScreenOn != _keepsScreenOn(oldWidget.state)) {
+      unawaited(setViewerKeepScreenOn(keepsScreenOn));
+    }
     if (widget.state == ReceiverState.connected &&
         oldWidget.state != ReceiverState.connected) {
       _panelVisible = false;
@@ -139,6 +149,9 @@ class _SessionViewerState extends State<SessionViewer> {
   @override
   void dispose() {
     if (_immersive) unawaited(setViewerImmersive(false));
+    if (_keepsScreenOn(widget.state)) {
+      unawaited(setViewerKeepScreenOn(false));
+    }
     _retryFocus.dispose();
     _endFocus.dispose();
     _closePanelFocus.dispose();

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:aedux/platform/desktop_capture.dart';
@@ -8,10 +9,16 @@ import 'package:flutter_test/flutter_test.dart';
 class TestCapture extends DesktopCapture {
   final desktop = TestDesktop();
   int starts = 0;
+  StreamResolution? startResolution;
 
   @override
-  Future<CapturedDesktop> start(DisplayMode mode, String? mirrorSource) async {
+  Future<CapturedDesktop> start(
+    DisplayMode mode,
+    String? mirrorSource, {
+    StreamResolution resolution = StreamResolution.p1080,
+  }) async {
     starts++;
+    startResolution = resolution;
     return desktop;
   }
 
@@ -23,6 +30,14 @@ class TestDesktop implements CapturedDesktop {
   int openedPeers = 0;
   int closedPeers = 0;
   int closedDisplays = 0;
+  final resolutions = <StreamResolution>[];
+  Future<void> Function()? applyResolution;
+
+  @override
+  Future<void> setResolution(StreamResolution resolution) async {
+    resolutions.add(resolution);
+    await applyResolution?.call();
+  }
 
   @override
   Future<HostPeer> connect(String offer) async {
@@ -38,7 +53,109 @@ class TestDesktop implements CapturedDesktop {
   }
 }
 
+class ResolutionTestStore extends LocalStore {
+  ResolutionTestStore(super.directory);
+  bool rejectSave = false;
+
+  @override
+  Future<void> write(String name, Json data) async {
+    if (rejectSave && name == 'host-settings') {
+      throw FileSystemException('Could not save host settings.');
+    }
+    await super.write(name, data);
+  }
+}
+
 void main() {
+  test('Host applies and remembers resolution across sessions', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'aedux-resolution-',
+    );
+    final store = ResolutionTestStore(directory);
+    addTearDown(() => directory.delete(recursive: true));
+    final token = randomToken();
+    await store.write('devices', {tokenDigest(token): 'Test phone'});
+    final identity = await HostIdentity.load(store);
+    final capture = TestCapture();
+    final host = HostService(store, identity, capture, 'Test computer');
+    addTearDown(() async {
+      await host.shutdown();
+      host.dispose();
+    });
+
+    await File('${directory.path}/host-settings.json')
+        .writeAsString('{invalid');
+    await host.start(loopbackOnly: true);
+    expect(host.listening, isTrue);
+    expect(host.resolution, StreamResolution.p1080);
+    await host.selectResolution(StreamResolution.p720);
+    expect(capture.desktop.resolutions, isEmpty);
+    final client = LocalClient(
+      HostAddress('127.0.0.1', identity.pin),
+      port: host.localPort!,
+    );
+    addTearDown(client.close);
+    final session = {
+      'session': randomToken(),
+      'mode': 'mirror',
+      'offer': 'sdp',
+    };
+    await client.post('/session/start', session, token: token);
+    expect(capture.startResolution, StreamResolution.p720);
+
+    capture.desktop.applyResolution = () async =>
+        throw StateError('apply failed');
+    await host.selectResolution(StreamResolution.p1080);
+    expect(host.resolution, StreamResolution.p720);
+    expect(host.resolutionError, isNotNull);
+    expect(await store.read('host-settings'), {'resolution': 720});
+
+    capture.desktop.applyResolution = null;
+    store.rejectSave = true;
+    await host.selectResolution(StreamResolution.p540);
+    expect(host.resolution, StreamResolution.p540);
+    expect(host.resolutionUnsaved, isTrue);
+    expect(await store.read('host-settings'), {'resolution': 720});
+    store.rejectSave = false;
+    await host.selectResolution(host.resolution);
+    expect(host.resolutionUnsaved, isFalse);
+    expect(host.resolutionError, isNull);
+    expect(await store.read('host-settings'), {'resolution': 540});
+    expect(capture.desktop.resolutions, [
+      StreamResolution.p1080,
+      StreamResolution.p540,
+    ]);
+
+    final applying = Completer<void>();
+    capture.desktop.applyResolution = () => applying.future;
+    final update = host.selectResolution(StreamResolution.p720);
+    expect(host.updatingResolution, isTrue);
+    await host.selectResolution(StreamResolution.p1080);
+    expect(capture.desktop.resolutions.last, StreamResolution.p720);
+    await client.post('/session/start', {
+      ...session,
+      'resume': true,
+    }, token: token);
+    expect(capture.starts, 1);
+    expect(host.resolution, StreamResolution.p540);
+
+    await host.endSession();
+    applying.complete();
+    await update;
+    expect(host.activeMode, isNull);
+    expect(host.updatingResolution, isFalse);
+    expect(host.resolution, StreamResolution.p540);
+    expect(await store.read('host-settings'), {'resolution': 540});
+
+    final restarted = HostService(store, identity, TestCapture(), 'Restarted');
+    addTearDown(() async {
+      await restarted.shutdown();
+      restarted.dispose();
+    });
+    await restarted.start(loopbackOnly: true);
+    expect(restarted.resolution, StreamResolution.p540);
+  });
+
   test(
     'QR and manual codes round-trip with their corresponding certificate pins',
     () {

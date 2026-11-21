@@ -1,15 +1,89 @@
 import 'dart:io';
 import 'dart:ui' show DisplayFeature, DisplayFeatureType, DisplayFeatureState;
 
+import 'package:aedux/platform/desktop_capture.dart';
+import 'package:aedux/session/host_service.dart';
 import 'package:aedux/session/local_link.dart';
 import 'package:aedux/session/receiver_controller.dart';
+import 'package:aedux/ui/host_page.dart';
 import 'package:aedux/ui/receiver_page.dart';
 import 'package:aedux/ui/shared.dart';
 import 'package:aedux/ui/viewer.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+class ResolutionTestHost extends HostService {
+  ResolutionTestHost(LocalStore store, HostIdentity identity)
+    : super(store, identity, DesktopCapture(), 'Test computer');
+
+  bool active = true;
+  bool applying = false;
+  StreamResolution selected = StreamResolution.p1080;
+
+  @override
+  bool get listening => true;
+  @override
+  StreamResolution get resolution => selected;
+  @override
+  bool get updatingResolution => applying;
+  @override
+  String? get connectedDevice => active ? 'Test phone' : null;
+  @override
+  DisplayMode? get activeMode => active ? DisplayMode.extend : null;
+
+  @override
+  Future<void> selectResolution(StreamResolution resolution) async {
+    selected = resolution;
+    applying = true;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> endSession() async {
+    applying = false;
+    active = false;
+    notifyListeners();
+  }
+}
+
 void main() {
+  testWidgets(
+    'Host can open the resolution menu by keyboard and disconnect while applying',
+    (tester) async {
+      final host = (await tester.runAsync(() async {
+        final directory = await Directory.systemTemp.createTemp(
+          'aedux-host-view-',
+        );
+        addTearDown(() => directory.delete(recursive: true));
+        final store = LocalStore(directory);
+        return ResolutionTestHost(store, await HostIdentity.load(store));
+      }))!;
+      addTearDown(host.dispose);
+      tester.view.physicalSize = const Size(1200, 960);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(theme: aeduxTheme(), home: HostPage(host)),
+      );
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('720p').hitTestable());
+      await tester.pumpAndSettle();
+      expect(host.resolution, StreamResolution.p720);
+      expect(find.text('Updating stream resolution…'), findsOneWidget);
+
+      await tester.tap(find.text('Disconnect'));
+      await tester.pumpAndSettle();
+      expect(host.activeMode, isNull);
+      expect(find.text('Display settings'), findsOneWidget);
+      expect(find.text('720p'), findsOneWidget);
+    },
+  );
+
   testWidgets('Pairing actions remain reachable on a narrow cover screen', (
     tester,
   ) async {
@@ -35,22 +109,30 @@ void main() {
     await tester.scrollUntilVisible(
       find.text('Enter code manually'),
       160,
-      scrollable: find.ancestor(
-        of: find.byType(SliverList),
-        matching: find.byType(Scrollable),
-      ).first,
+      scrollable: find
+          .ancestor(
+            of: find.byType(SliverList),
+            matching: find.byType(Scrollable),
+          )
+          .first,
     );
     await tester.ensureVisible(find.text('Enter code manually'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Enter code manually'));
     await tester.pumpAndSettle();
     expect(find.text('Enter pairing code'), findsOneWidget);
-    final formScroll = find.ancestor(
-      of: find.byType(SliverList),
-      matching: find.byType(Scrollable),
-    ).first;
+    final formScroll = find
+        .ancestor(
+          of: find.byType(SliverList),
+          matching: find.byType(Scrollable),
+        )
+        .first;
     for (final field in ['Computer address', 'Pairing code']) {
-      await tester.scrollUntilVisible(find.text(field), 160, scrollable: formScroll);
+      await tester.scrollUntilVisible(
+        find.text(field),
+        160,
+        scrollable: formScroll,
+      );
       expect(find.text(field), findsOneWidget);
     }
     await tester.scrollUntilVisible(
@@ -61,7 +143,9 @@ void main() {
     await tester.tap(find.text('Request pairing'));
     await tester.pumpAndSettle();
     expect(find.text('Enter a phone name up to 80 characters.'), findsNothing);
-    final error = find.text('Enter the full pairing code shown on the computer.');
+    final error = find.text(
+      'Enter the full pairing code shown on the computer.',
+    );
     await tester.scrollUntilVisible(error, -160, scrollable: formScroll);
     expect(error, findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -129,7 +213,10 @@ void main() {
 
     tester.view.physicalSize = const Size(390, 760);
     await tester.pumpAndSettle();
-    expect(tester.getTopLeft(connect).dy, greaterThan(tester.getTopLeft(paired).dy));
+    expect(
+      tester.getTopLeft(connect).dy,
+      greaterThan(tester.getTopLeft(paired).dy),
+    );
     expect(controller.selected, same(computer));
     expect(tester.takeException(), isNull);
   });

@@ -21,10 +21,24 @@ Open the host and select **Show pairing code**. Use **Scan pairing code** or ent
 
 A production Windows driver signature and macOS Developer ID credentials are required to complete distribution. Publish the compatibility matrix after the native release checks pass. Dynamic resizing is a v1 stretch item after fixed-resolution Windows Extend is validated. Linux host support starts in v2.
 
+## Stream resolution
+
+Choose **Stream resolution** in Display settings or during an active session on the computer. The setting caps the video at 1080p, 720p, or 540p and is saved on the host. Try 720p if Mirror or Extend feels slow. Extend keeps the same desktop workspace.
+
+For a live check, switch through all three presets and back to 1080p in both modes. Confirm the frame size changes on the receiver while the session stays connected. Compare 1080p and 720p with the same motion, receiver, and network using the release check above.
+
 ## Streaming diagnostics
 
 Profile and debug builds log interval summaries. Read Android receiver logs via `adb logcat`, macOS logs in Console, and Windows native capture logs in a debugger. Compare host CPU, captured and delivered fps, skipped frames, readback wait, CPU scaling, I420 conversion, encode and decode times, packet loss, and jitter-buffer delay where reported. For a 30 fps comparison, rebuild the updated host with `--dart-define=AEDUX_CAPTURE_FPS=30`. Record the baseline capture rate separately.
 
-Run the shared native sizing cases with `cc -std=c11 test/mirror_size_test.c -o /tmp/aedux-mirror-size-test && /tmp/aedux-mirror-size-test`.
+### macOS Extend latency trial
+
+Run the Mac host with `flutter run -d macos --profile` for the default 2× backing. For the 1× trial, run `flutter run -d macos --profile --dart-define=AEDUX_EXTEND_1X=true`. Start a new Extend session after changing the flag. Check the host log for `Extend 1x trial accepted` and confirm the reported workspace and backing are both 1920 × 1080. The default build should report a 1920 × 1080 workspace and 3840 × 2160 backing. If the trial reports a fallback, record it as unavailable and use the resulting session only for 2× measurements.
+
+Use a physical Android receiver in profile mode. Compare Mirror, Extend at 2×, and Extend at 1× with a 1080p cap and a 60 fps target. Repeat both Extend runs at 720p60. Keep the Mac, phone, network, and motion sequence fixed. For Extend, put matching timing markers driven by the same Mac clock on the Mac’s physical screen and the virtual workspace. Film the physical screen and the phone for at least 30 transitions per run. Record median and p95 delay, host CPU, delivered fps, freezes, and text legibility. Also exercise live resolution changes and reconnect during the 1× trial.
+
+The Mac reports p50 and p95 for WindowServer display time to capture callback and capture callback to WebRTC handoff. Check sender queue delay, encoder and decoder names, Android jitter-buffer target and minimum, and freezes where WebRTC exposes them. Keep the under-80-ms target. Consider a future 1× option if the trial saves at least 17 ms at p95 without reducing delivered fps or adding freezes.
+
+Run the shared native sizing cases with `cc -std=c11 test/stream_size_test.c -o /tmp/aedux-stream-size-test && /tmp/aedux-stream-size-test`.
 
 The Windows driver derives from Microsoft's MIT-licensed [Indirect Display sample](https://github.com/microsoft/Windows-driver-samples/tree/d5569c08aa2818c6240744bb47a00f67f20fdb54/video/IndirectDisplay). Its license is included with the driver source.

@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../native/stream_size.h"
 #include "../virtual_display_driver/AeduxDisplayIo.h"
 
 namespace {
@@ -162,11 +163,12 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
       return it == args->end() ? nullptr : &it->second;
     };
     const auto* source = std::get_if<std::string>(field("display"));
-    const auto* mirror = std::get_if<bool>(field("mirror"));
+    const auto* resolution = std::get_if<int32_t>(field("resolution"));
     const auto* diagnostics = std::get_if<bool>(field("diagnostics"));
     const auto* frame_rate = std::get_if<int32_t>(field("frameRate"));
     uintptr_t handle = 0;
-    if (source == nullptr || mirror == nullptr || std::from_chars(source->data(), source->data() + source->size(),
+    if (source == nullptr || resolution == nullptr || !AeduxValidResolution(*resolution) ||
+        std::from_chars(source->data(), source->data() + source->size(),
                                              handle).ptr != source->data() + source->size() ||
         handle == 0 || capture_) {
       result.Error("capture_source", "The selected display is unavailable.");
@@ -174,7 +176,7 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
     }
     try {
       capture_ = std::make_unique<WindowsCapture>(
-          reinterpret_cast<HMONITOR>(handle), *mirror,
+          reinterpret_cast<HMONITOR>(handle), *resolution,
           frame_rate && *frame_rate == 30 ? 30 : 60, diagnostics && *diagnostics);
       result.Success();
     } catch (...) {
@@ -182,7 +184,36 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
     }
     return;
   }
+  if (call.method_name() == "beginResolutionUpdate") {
+    const auto* resolution = std::get_if<int32_t>(call.arguments());
+    if (!capture_ || !resolution || resolution_update_ ||
+        !AeduxValidResolution(*resolution) || !capture_->BeginResolutionUpdate(*resolution)) {
+      result.Error("capture_resolution", "The stream resolution could not be changed.");
+      return;
+    }
+    resolution_update_ = next_resolution_update_;
+    next_resolution_update_ = next_resolution_update_ == INT32_MAX
+                                  ? 1 : next_resolution_update_ + 1;
+    result.Success(Value(resolution_update_));
+    return;
+  }
+  if (call.method_name() == "pollResolutionUpdate") {
+    const auto* id = std::get_if<int32_t>(call.arguments());
+    if (!capture_ || !id || !resolution_update_ || *id != resolution_update_) {
+      result.Success(Value(false));
+      return;
+    }
+    const auto applied = capture_->PollResolutionUpdate();
+    if (applied.has_value()) {
+      resolution_update_ = 0;
+      result.Success(Value(*applied));
+    } else {
+      result.Success();
+    }
+    return;
+  }
   if (call.method_name() == "stopCapture") {
+    resolution_update_ = 0;
     capture_.reset();
     result.Success();
     return;
@@ -303,6 +334,7 @@ HMONITOR DisplayBridge::FindVirtualMonitor() const {
 }
 
 void DisplayBridge::Remove() {
+  resolution_update_ = 0;
   capture_.reset();
   if (lease_ != INVALID_HANDLE_VALUE) {
     CloseHandle(lease_);

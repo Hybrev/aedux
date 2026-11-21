@@ -8,6 +8,7 @@ import '../platform/desktop_capture.dart';
 import 'local_link.dart';
 
 const _pairWindow = Duration(minutes: 3);
+const _hostSettings = 'host-settings';
 
 class PairRequest {
   PairRequest(this.name, this.expires);
@@ -53,18 +54,36 @@ class HostService extends ChangeNotifier {
   bool _closing = false;
   Future<void> _deviceWrite = Future.value();
   bool _closed = false;
+  StreamResolution _resolution = StreamResolution.p1080;
+  bool _updatingResolution = false;
+  bool _resolutionUnsaved = false;
+  String? _resolutionError;
 
   String? get connectedDevice => _session?.name;
   DisplayMode? get activeMode => _session?.mode;
   bool get busy => _busy || _closing;
   bool get listening => _server != null;
   int? get localPort => _server?.port;
+  StreamResolution get resolution => _resolution;
+  bool get updatingResolution => _updatingResolution;
+  bool get resolutionUnsaved => _resolutionUnsaved;
+  String? get resolutionError => _resolutionError;
 
   Future<void> start({bool loopbackOnly = false}) async {
     if (_closed) return;
     try {
       final saved = await store.read('devices');
       paired.addAll(saved.cast<String, String>());
+      try {
+        final settings = await store.read(_hostSettings);
+        _resolution = StreamResolution.fromStored(settings['resolution']);
+      } on FormatException {
+        _resolution = StreamResolution.p1080;
+      } on TypeError {
+        _resolution = StreamResolution.p1080;
+      } on FileSystemException {
+        _resolution = StreamResolution.p1080;
+      }
       addresses = loopbackOnly
           ? [InternetAddress.loopbackIPv4.address]
           : await LocalDiscovery.addresses();
@@ -103,6 +122,45 @@ class HostService extends ChangeNotifier {
 
   void _notify() {
     if (!_closed) notifyListeners();
+  }
+
+  Future<void> selectResolution(StreamResolution resolution) async {
+    if (_closed ||
+        !listening ||
+        busy ||
+        _updatingResolution ||
+        (resolution == _resolution && !_resolutionUnsaved)) {
+      return;
+    }
+
+    final desktop = _session?.desktop;
+    _updatingResolution = true;
+    _resolutionError = null;
+    _notify();
+    try {
+      if (desktop != null && resolution != _resolution) {
+        try {
+          await desktop.setResolution(resolution);
+        } catch (_) {
+          if (identical(_session?.desktop, desktop)) {
+            _resolutionError = 'Could not change the stream resolution.';
+          }
+          return;
+        }
+        if (_closed || !identical(_session?.desktop, desktop)) return;
+      }
+      _resolution = resolution;
+      try {
+        await store.write(_hostSettings, {'resolution': resolution.lines});
+        _resolutionUnsaved = false;
+      } catch (_) {
+        _resolutionUnsaved = true;
+        _resolutionError = 'Could not save the stream resolution on this host.';
+      }
+    } finally {
+      _updatingResolution = false;
+      _notify();
+    }
   }
 
   Future<void> refreshDisplays() async {
@@ -412,7 +470,11 @@ class HostService extends ChangeNotifier {
       }
       final source =
           existing?.desktop ??
-          (desktop = await capture.start(mode, mirrorSource));
+          (desktop = await capture.start(
+            mode,
+            mirrorSource,
+            resolution: _resolution,
+          ));
       peer = await source.connect(offer);
       final answer = peer.answer;
       if (_closed ||

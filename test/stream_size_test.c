@@ -1,0 +1,32 @@
+#include <assert.h>
+
+#include "../native/stream_size.h"
+
+static void ExpectSize(int width, int height, int resolution,
+                       int expected_width, int expected_height) {
+  const AeduxFrameSize actual = AeduxStreamSize(width, height, resolution);
+  assert(actual.width == expected_width);
+  assert(actual.height == expected_height);
+  assert(actual.width <= width && actual.height <= height);
+}
+
+int main(void) {
+  ExpectSize(3840, 2160, 1080, 1920, 1080);
+  ExpectSize(2160, 3840, 1080, 1080, 1920);
+  ExpectSize(3440, 1440, 1080, 1920, 802);
+  ExpectSize(2561, 1441, 1080, 1918, 1080);
+  ExpectSize(1279, 719, 1080, 1278, 718);
+  ExpectSize(960, 720, 1080, 960, 720);
+  ExpectSize(1920, 1080, 1080, 1920, 1080);
+  ExpectSize(3000, 3000, 1080, 1080, 1080);
+  ExpectSize(1, 720, 1080, 0, 0);
+  ExpectSize(1920, 1080, 720, 1280, 720);
+  ExpectSize(1920, 1080, 540, 960, 540);
+  ExpectSize(2160, 3840, 720, 720, 1280);
+  ExpectSize(2160, 3840, 540, 540, 960);
+  ExpectSize(3440, 1440, 720, 1280, 534);
+  ExpectSize(3440, 1440, 540, 960, 400);
+  ExpectSize(1279, 719, 720, 1278, 718);
+  ExpectSize(640, 360, 540, 640, 360);
+  ExpectSize(1920, 1080, 480, 0, 0);
+}

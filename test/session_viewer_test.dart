@@ -278,15 +278,22 @@ void main() {
   });
 
   for (final size in [const Size(390, 780), const Size(1040, 620)]) {
-    testWidgets('Immersive channel and recovery controls at $size', (tester) async {
+    testWidgets('Viewer window flags and recovery controls at $size', (tester) async {
       await tester.binding.setSurfaceSize(size);
       addTearDown(() => tester.binding.setSurfaceSize(null));
       const channel = MethodChannel('aedux/viewer_window');
       final calls = <Object?>[];
+      final keepScreenOnCalls = <Object?>[];
       final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(channel, (call) async {
-        expect(call.method, 'setImmersive');
-        calls.add(call.arguments);
+        switch (call.method) {
+          case 'setImmersive':
+            calls.add(call.arguments);
+          case 'setKeepScreenOn':
+            keepScreenOnCalls.add(call.arguments);
+          default:
+            fail('Unexpected viewer window method ${call.method}');
+        }
         return null;
       });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
@@ -305,9 +312,11 @@ void main() {
       final close = find.byTooltip('Close session controls');
       await render(ReceiverState.connecting);
       expect(calls, isEmpty);
+      expect(keepScreenOnCalls, isEmpty);
       expect(close, findsOneWidget);
       await render(ReceiverState.connected);
       expect(calls, [true]);
+      expect(keepScreenOnCalls, [true]);
       expect(show, findsOneWidget);
       expect(close, findsNothing);
 
@@ -319,15 +328,19 @@ void main() {
       await render(ReceiverState.reconnecting);
       expect(close, findsOneWidget);
       await render(ReceiverState.connected);
+      expect(keepScreenOnCalls, [true]);
       expect(show, findsOneWidget);
       expect(close, findsNothing);
 
       await render(ReceiverState.failed);
+      expect(keepScreenOnCalls, [true, false]);
       expect(close, findsOneWidget);
       expect(show, findsNothing);
       expect(find.text('Retry').hitTestable(), findsOneWidget);
       await render(ReceiverState.connecting);
+      expect(keepScreenOnCalls, [true, false]);
       await render(ReceiverState.connected);
+      expect(keepScreenOnCalls, [true, false, true]);
       expect(show, findsOneWidget);
       expect(find.text('Disconnect'), findsNothing);
       expect(calls, [true]);
@@ -335,6 +348,12 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
       expect(calls, [true, false]);
+      expect(keepScreenOnCalls, [true, false, true, false]);
+
+      await render(ReceiverState.connected);
+      expect(keepScreenOnCalls, [true, false, true, false, true]);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(keepScreenOnCalls, [true, false, true, false, true, false]);
     });
   }
 
