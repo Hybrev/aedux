@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../session/local_link.dart';
 import 'cloud_theme.dart';
+import 'display_panes.dart';
 
 export 'cloud_theme.dart';
 
@@ -12,12 +13,14 @@ class CloudButton extends StatelessWidget {
     required this.child,
     this.variant = CloudButtonVariant.primary,
     this.icon,
+    this.focusNode,
   });
 
   final VoidCallback? onPressed;
   final Widget child;
   final CloudButtonVariant variant;
   final Widget? icon;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -34,10 +37,20 @@ class CloudButton extends StatelessWidget {
             children: [ExcludeSemantics(child: icon!), Flexible(child: child)],
           );
     return FocusRing(
-      color: variant == CloudButtonVariant.viewer ? Colors.white : charcoal,
+      color: isViewerButton(variant) ? Colors.white : charcoal,
       child: variant == CloudButtonVariant.text
-          ? TextButton(onPressed: onPressed, style: style, child: content)
-          : FilledButton(onPressed: onPressed, style: style, child: content),
+          ? TextButton(
+              onPressed: onPressed,
+              focusNode: focusNode,
+              style: style,
+              child: content,
+            )
+          : FilledButton(
+              onPressed: onPressed,
+              focusNode: focusNode,
+              style: style,
+              child: content,
+            ),
     );
   }
 }
@@ -59,25 +72,20 @@ class SetupPage extends StatelessWidget {
   final bool desktop;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      backgroundColor: desktop ? Theme.of(context).colorScheme.surface : null,
-      title: Row(
-        children: [
-          if (ModalRoute.of(context)?.canPop != true) ...[
-            const Icon(Icons.desktop_windows_outlined, size: 20),
-            const SizedBox(width: 12),
-          ],
-          const Flexible(child: Text('Aedux')),
-        ],
-      ),
-      bottom: desktop
-          ? const PreferredSize(
-              preferredSize: Size.fromHeight(1),
-              child: Divider(height: 1),
-            )
-          : null,
-    ),
+  Widget build(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final pane = largestPane(media);
+    if (!desktop && pane.size != media.size) {
+      return DisplayFeatureSubScreen(
+        anchorPoint: pane.center,
+        child: Builder(builder: _buildPage),
+      );
+    }
+    return _buildPage(context);
+  }
+
+  Widget _buildPage(BuildContext context) => Scaffold(
+    appBar: setupAppBar(context, desktop: desktop),
     body: SafeArea(
       top: false,
       child: Align(
@@ -122,6 +130,25 @@ class SetupPage extends StatelessWidget {
     ),
   );
 }
+
+AppBar setupAppBar(BuildContext context, {bool desktop = false}) => AppBar(
+  backgroundColor: desktop ? Theme.of(context).colorScheme.surface : null,
+  title: Row(
+    children: [
+      if (ModalRoute.of(context)?.canPop != true) ...[
+        const Icon(Icons.desktop_windows_outlined, size: 20),
+        const SizedBox(width: 12),
+      ],
+      const Flexible(child: Text('Aedux')),
+    ],
+  ),
+  bottom: desktop
+      ? const PreferredSize(
+          preferredSize: Size.fromHeight(1),
+          child: Divider(height: 1),
+        )
+      : null,
+);
 
 class ScreenTitle extends StatelessWidget {
   const ScreenTitle(this.text, {super.key, this.desktop = false});
@@ -317,6 +344,7 @@ class DisplayModePicker extends StatelessWidget {
       LayoutBuilder(
         builder: (context, bounds) {
           final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+          final vertical = bounds.maxWidth < 220 * textScale;
           final segmentStyle =
               TextButtonTheme.of(context).style ?? const ButtonStyle();
           return DecoratedBox(
@@ -337,10 +365,8 @@ class DisplayModePicker extends StatelessWidget {
                   ),
                 ),
                 child: SegmentedButton<DisplayMode>(
-                  direction: bounds.maxWidth < 220 * textScale
-                      ? Axis.vertical
-                      : Axis.horizontal,
-                  expandedInsets: EdgeInsets.zero,
+                  direction: vertical ? Axis.vertical : Axis.horizontal,
+                  expandedInsets: vertical ? null : EdgeInsets.zero,
                   selectedIcon: const Icon(Icons.check, size: 18),
                   segments: [
                     ButtonSegment(

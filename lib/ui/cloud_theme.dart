@@ -7,7 +7,11 @@ const mist = Color(0xffeeeeee);
 const silver = Color(0xffd7d7d7);
 const slate = Color(0xff858585);
 
-enum CloudButtonVariant { primary, secondary, text, viewer }
+enum CloudButtonVariant { primary, secondary, text, viewer, viewerSecondary }
+
+bool isViewerButton(CloudButtonVariant variant) =>
+    variant == CloudButtonVariant.viewer ||
+    variant == CloudButtonVariant.viewerSecondary;
 
 ButtonStyle cloudButtonStyle(
   CloudButtonVariant variant, {
@@ -18,6 +22,7 @@ ButtonStyle cloudButtonStyle(
     CloudButtonVariant.secondary => (mist, silver, charcoal),
     CloudButtonVariant.text => (Colors.transparent, mist, charcoal),
     CloudButtonVariant.viewer => (Colors.white, silver, charcoal),
+    CloudButtonVariant.viewerSecondary => (graphite, graphite, Colors.white),
   };
   return ButtonStyle(
     animationDuration: reduceMotion
@@ -48,9 +53,13 @@ ButtonStyle cloudButtonStyle(
     side: WidgetStateProperty.resolveWith((states) {
       if (states.contains(WidgetState.pressed)) {
         return BorderSide(
-          color: variant == CloudButtonVariant.viewer ? graphite : charcoal,
+          color: isViewerButton(variant) ? graphite : charcoal,
           width: 2,
         );
+      }
+      if (variant == CloudButtonVariant.viewerSecondary &&
+          states.contains(WidgetState.hovered)) {
+        return const BorderSide(color: silver);
       }
       return BorderSide.none;
     }),

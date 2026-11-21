@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../session/local_link.dart';
 import '../session/receiver_controller.dart';
+import 'receiver_layout.dart';
 import 'receiver_pairing.dart';
 import 'shared.dart';
 import 'viewer.dart';
@@ -110,8 +111,6 @@ class _ReceiverPageState extends State<ReceiverPage> {
       final nearby = receiver.nearby.where(
         (host) => !receiver.known.containsKey(host.host.pin),
       ).toList();
-      final noDevices =
-          !receiver.searching && nearby.isEmpty && receiver.known.isEmpty;
       final scan = CloudButton(
         variant: CloudButtonVariant.secondary,
         onPressed: _scan,
@@ -124,13 +123,11 @@ class _ReceiverPageState extends State<ReceiverPage> {
         child: const Text('Enter code manually'),
       );
       final type = Theme.of(context).textTheme;
-      return SetupPage(
-        title: 'Choose a computer',
-        sections: [
-          if (receiver.message case final message?) ...[
-            StatusPanel(title: message, icon: Icons.info_outline),
-            const SizedBox(height: 16),
-          ],
+      return ReceiverLayout(
+        message: receiver.message == null
+            ? null
+            : StatusPanel(title: receiver.message!, icon: Icons.info_outline),
+        pairedDevices: [
           if (receiver.known.isNotEmpty) ...[
             Text('Paired computers', style: type.titleLarge),
             const SizedBox(height: 8),
@@ -143,30 +140,9 @@ class _ReceiverPageState extends State<ReceiverPage> {
                 selected: host.host.pin == selected?.host.pin,
                 onTap: () => receiver.select(host),
               ),
-            if (selected != null) ...[
-              const SizedBox(height: 16),
-              CloudPanel(
-                child: DisplayModePicker(
-                  mode: receiver.mode,
-                  canExtend: receiver.canExtend,
-                  onChanged: receiver.selectMode,
-                ),
-              ),
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: CloudButton(
-                  variant: CloudButtonVariant.text,
-                  onPressed: () async {
-                    if (await confirmForget(context, selected.name) && mounted) {
-                      await receiver.forget(selected);
-                    }
-                  },
-                  child: const Text('Forget selected computer'),
-                ),
-              ),
-            ],
-            const SizedBox(height: 24),
           ],
+        ],
+        nearbyDevices: [
           Text('Nearby computers', style: type.titleLarge),
           const SizedBox(height: 8),
           if (receiver.searching)
@@ -182,9 +158,6 @@ class _ReceiverPageState extends State<ReceiverPage> {
                   : 'No new computers found',
               icon: Icons.desktop_windows_outlined,
               detail: 'Check that both devices are on the same network or scan the code on the computer.',
-              action: noDevices
-                  ? Wrap(spacing: 4, runSpacing: 4, children: [scan, manual])
-                  : null,
             ),
           for (final host in nearby)
             DeviceRow(
@@ -203,12 +176,57 @@ class _ReceiverPageState extends State<ReceiverPage> {
             ),
           ),
         ],
-        actions: [
+        settings: [
           if (selected != null)
-            CloudButton(onPressed: receiver.connect, child: const Text('Connect')),
-          if (!noDevices) ...[scan, manual],
+            _ConnectionSettings(
+              computer: selected,
+              receiver: receiver,
+              onForget: () async {
+                if (await confirmForget(context, selected.name) && mounted) {
+                  await receiver.forget(selected);
+                }
+              },
+            ),
         ],
+        pairingActions: [scan, manual],
       );
     },
+  );
+}
+
+class _ConnectionSettings extends StatelessWidget {
+  const _ConnectionSettings({
+    required this.computer,
+    required this.receiver,
+    required this.onForget,
+  });
+
+  final PairedHost computer;
+  final ReceiverController receiver;
+  final VoidCallback onForget;
+
+  @override
+  Widget build(BuildContext context) => CloudPanel(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 12,
+      children: [
+        Text(computer.name, style: Theme.of(context).textTheme.titleLarge),
+        DisplayModePicker(
+          mode: receiver.mode,
+          canExtend: receiver.canExtend,
+          onChanged: receiver.selectMode,
+        ),
+        CloudButton(onPressed: receiver.connect, child: const Text('Connect')),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: CloudButton(
+            variant: CloudButtonVariant.text,
+            onPressed: onForget,
+            child: const Text('Forget selected computer'),
+          ),
+        ),
+      ],
+    ),
   );
 }

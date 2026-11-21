@@ -52,7 +52,6 @@ class ReceiverController extends ChangeNotifier {
   int _pairGeneration = 0;
   int _selectionGeneration = 0;
   bool _heartbeatRunning = false;
-  bool _connecting = false;
   Future<void> _cleanup = Future.value();
   bool _closed = false;
 
@@ -226,26 +225,20 @@ class ReceiverController extends ChangeNotifier {
   Future<void> connect() async {
     final host = selected;
     if (host == null ||
-        _connecting ||
         state == ReceiverState.connecting ||
         _closed) {
       return;
     }
-    _connecting = true;
+    final generation = _connectionGeneration + 1;
     try {
-      if (_session != null) await disconnect();
-      await _cleanup;
+      await _endConnection(ReceiverState.connecting);
     } catch (_) {
       // The host will release a session that could not be closed remotely.
-    } finally {
-      _connecting = false;
     }
-    if (_closed || selected != host || _session != null) return;
-    final generation = ++_connectionGeneration;
+    if (_closed || selected != host || generation != _connectionGeneration) {
+      return;
+    }
     final id = _session = randomToken();
-    state = ReceiverState.connecting;
-    message = null;
-    _notify();
     try {
       await _negotiate(host, id, generation, resume: false);
       if (generation == _connectionGeneration) _startHeartbeat();
@@ -477,7 +470,9 @@ class ReceiverController extends ChangeNotifier {
     }
   }
 
-  Future<void> disconnect() async {
+  Future<void> disconnect() => _endConnection(ReceiverState.idle);
+
+  Future<void> _endConnection(ReceiverState nextState) {
     _connectionGeneration++;
     _heartbeat?.cancel();
     _videoWatchdog?.cancel();
@@ -487,9 +482,8 @@ class ReceiverController extends ChangeNotifier {
     _session = null;
     _peer = null;
     media = null;
-    state = ReceiverState.idle;
+    state = nextState;
     message = null;
-    _notify();
     final previousCleanup = _cleanup;
     final cleaning = previousCleanup.catchError((Object _) {}).then((_) async {
       try {
@@ -499,7 +493,8 @@ class ReceiverController extends ChangeNotifier {
       }
     });
     _cleanup = cleaning;
-    await cleaning;
+    _notify();
+    return cleaning;
   }
 
   @override

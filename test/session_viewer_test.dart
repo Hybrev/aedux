@@ -1,0 +1,449 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:aedux/session/local_link.dart';
+import 'package:aedux/session/receiver_controller.dart';
+import 'package:aedux/ui/shared.dart';
+import 'package:aedux/ui/viewer.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+const _previewDirectory = String.fromEnvironment('VIEWER_PREVIEW_DIR');
+const _previewFont = String.fromEnvironment('VIEWER_PREVIEW_FONT');
+const _previewIcons = String.fromEnvironment('VIEWER_PREVIEW_ICONS');
+const _videoKey = ValueKey('synthetic stream');
+
+void main() {
+  setUpAll(() async {
+    if (_previewFont.isNotEmpty) {
+      await _loadFont('ViewerPreview', _previewFont);
+    }
+    if (_previewIcons.isNotEmpty) {
+      await _loadFont('MaterialIcons', _previewIcons);
+    }
+  });
+
+  for (final (label, size) in [
+    ('narrow', const Size(390, 780)),
+    ('wide', const Size(1040, 620)),
+  ]) {
+    for (final (state, status, action) in [
+      (ReceiverState.connected, 'Connected to Studio Mac', 'Show session controls'),
+      (ReceiverState.reconnecting, 'Reconnecting…', 'Disconnect'),
+      (ReceiverState.failed, 'Connection lost', 'Retry'),
+    ]) {
+      testWidgets('$label viewer shows ${state.name}', (tester) async {
+        await tester.binding.setSurfaceSize(size);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final semantics = tester.ensureSemantics();
+        try {
+          final preview = GlobalKey();
+          await tester.pumpWidget(
+            _fixture(
+              size: size,
+              preview: preview,
+              state: state,
+              onRetry: () {},
+              onDisconnect: () {},
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          if (state == ReceiverState.connected) {
+            expect(find.bySemanticsLabel(status), findsOneWidget);
+            expect(find.text('Disconnect'), findsNothing);
+            expect(find.byTooltip(action), findsOneWidget);
+          } else {
+            expect(find.text(status), findsOneWidget);
+            expect(find.textContaining('Mirrored desktop · Wi-Fi'), findsOneWidget);
+            expect(find.bySemanticsLabel(action), findsOneWidget);
+          }
+          final liveRegions = find.byWidgetPredicate(
+            (widget) => widget is Semantics && widget.properties.liveRegion == true,
+          );
+          expect(liveRegions, findsOneWidget);
+          if (state == ReceiverState.reconnecting) {
+            expect(find.text('Trying to restore the stream'), findsOneWidget);
+          }
+          await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+          await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+          await expectLater(tester, meetsGuideline(textContrastGuideline));
+          expect(tester.takeException(), isNull);
+
+          if (_previewDirectory.isNotEmpty) {
+            await tester.runAsync(() async {
+              final boundary = preview.currentContext!.findRenderObject()!
+                  as RenderRepaintBoundary;
+              final image = await boundary.toImage();
+              try {
+                final data = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+                final file = File('$_previewDirectory/$label-${state.name}.png');
+                await file.parent.create(recursive: true);
+                await file.writeAsBytes(
+                  data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+                );
+              } finally {
+                image.dispose();
+              }
+            });
+          }
+        } finally {
+          semantics.dispose();
+        }
+      });
+    }
+  }
+
+  testWidgets('Retry and disconnect support touch and ordered keyboard focus', (tester) async {
+    const size = Size(1040, 620);
+    await tester.binding.setSurfaceSize(size);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var retries = 0;
+    var disconnects = 0;
+    var state = ReceiverState.failed;
+    await tester.pumpWidget(
+      StatefulBuilder(
+        builder: (context, setState) => _fixture(
+          size: size,
+          state: state,
+          onRetry: () => setState(() {
+            retries++;
+            state = ReceiverState.connecting;
+          }),
+          onDisconnect: () => disconnects++,
+        ),
+      ),
+    );
+    final retry = find.widgetWithText(FilledButton, 'Retry');
+    final choose = find.widgetWithText(FilledButton, 'Choose another device');
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    final toggle = find.widgetWithIcon(IconButton, Icons.close);
+    expect(tester.widget<IconButton>(toggle).focusNode!.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(retry, findsNothing);
+    expect(find.byTooltip('Show session controls'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(tester.widget<FilledButton>(retry).focusNode!.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    expect(tester.widget<FilledButton>(choose).focusNode!.hasFocus, isTrue);
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(retries, 1);
+
+    final disconnect = find.widgetWithText(FilledButton, 'Disconnect');
+    expect(tester.widget<FilledButton>(disconnect).focusNode!.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(disconnects, 1);
+    await tester.tap(find.text('Disconnect'));
+    expect(disconnects, 2);
+  });
+
+  testWidgets('Panel toggle docks at edges and preserves the stream', (tester) async {
+    const size = Size(1040, 620);
+    await tester.binding.setSurfaceSize(size);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var state = ReceiverState.connected;
+    late StateSetter update;
+    await tester.pumpWidget(
+      StatefulBuilder(
+        builder: (context, setState) {
+          update = setState;
+          return _fixture(
+            size: size,
+            state: state,
+            onRetry: () {},
+            onDisconnect: () {},
+          );
+        },
+      ),
+    );
+    final video = find.byKey(_videoKey);
+    final stream = tester.element(video);
+    final close = find.byTooltip('Close session controls');
+    final show = find.byTooltip('Show session controls');
+    expect(close, findsNothing);
+    expect(show, findsOneWidget);
+    await tester.tap(show);
+    await tester.pumpAndSettle();
+    expect(close, findsOneWidget);
+    expect(show, findsNothing);
+    await tester.tap(close);
+    await tester.pumpAndSettle();
+    expect(close, findsNothing);
+    expect(find.text('Disconnect'), findsNothing);
+    expect(tester.element(video), same(stream));
+
+    await tester.timedDrag(show, const Offset(-980, 255), const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(show).dx, closeTo(44, 1));
+    final dockHeight = tester.getCenter(show).dy;
+    expect(close, findsNothing);
+
+    await tester.timedDrag(show, const Offset(330, 0), const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(show).dx, closeTo(44, 1));
+
+    await tester.fling(show, const Offset(330, 0), 2000);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(show).dx, closeTo(996, 1));
+    expect(tester.getCenter(show).dy, closeTo(dockHeight, 1));
+    update(() => state = ReceiverState.failed);
+    await tester.pumpAndSettle();
+    expect(find.text('Retry'), findsOneWidget);
+    expect(close, findsOneWidget);
+    expect(show, findsNothing);
+
+    await tester.tap(close);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(show).dy, closeTo(dockHeight, 1));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Viewer retains the stream widget when a hinge forces reflow', (tester) async {
+    var size = const Size(1040, 620);
+    await tester.binding.setSurfaceSize(size);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    Future<void> pump({List<ui.DisplayFeature> features = const [], double scale = 1}) async {
+      await tester.pumpWidget(
+        _fixture(
+          size: size,
+          state: ReceiverState.connected,
+          device: 'Studio workstation with a very long device name',
+          displayFeatures: features,
+          scale: scale,
+          reduceMotion: true,
+          onRetry: () {},
+          onDisconnect: () {},
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await pump();
+    final video = find.byKey(_videoKey);
+    final element = tester.element(video);
+    final toggle = find.byTooltip('Show session controls');
+    await tester.drag(toggle, const Offset(-850, 200));
+    await tester.pump();
+    expect(tester.getCenter(toggle).dx, closeTo(44, 1));
+    final originalHeight = (tester.getCenter(toggle).dy - 44) / (size.height - 88);
+    size = const Size(820, 360);
+    await tester.binding.setSurfaceSize(size);
+    await pump(
+      scale: 2,
+      features: const [
+        ui.DisplayFeature(
+          bounds: Rect.fromLTWH(390, 0, 20, 360),
+          type: ui.DisplayFeatureType.hinge,
+          state: ui.DisplayFeatureState.postureFlat,
+        ),
+      ],
+    );
+    expect(tester.element(video), same(element));
+    expect(toggle, findsOneWidget);
+    expect(tester.getTopLeft(video).dx, greaterThanOrEqualTo(410));
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    final disconnect = find.widgetWithText(FilledButton, 'Disconnect');
+    final panelScroll = find.descendant(
+      of: find.byType(ListView),
+      matching: find.byType(Scrollable),
+    );
+    await tester.scrollUntilVisible(disconnect, 80, scrollable: panelScroll);
+    await tester.pumpAndSettle();
+    expect(disconnect.hitTestable(), findsOneWidget);
+    expect(tester.widget<FilledButton>(disconnect).style!.animationDuration, Duration.zero);
+    final close = find.byTooltip('Close session controls');
+    await tester.scrollUntilVisible(close, -80, scrollable: panelScroll);
+    await tester.pumpAndSettle();
+    await tester.tap(close);
+    await tester.pumpAndSettle();
+    size = const Size(1040, 720);
+    await tester.binding.setSurfaceSize(size);
+    await pump();
+    expect(tester.element(video), same(element));
+    expect(tester.getCenter(toggle).dx, closeTo(44, 1));
+    expect(tester.getCenter(toggle).dy, closeTo(44 + originalHeight * (size.height - 88), 1));
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final size in [const Size(390, 780), const Size(1040, 620)]) {
+    testWidgets('Immersive channel and recovery controls at $size', (tester) async {
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const channel = MethodChannel('aedux/viewer_window');
+      final calls = <Object?>[];
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'setImmersive');
+        calls.add(call.arguments);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      Future<void> render(ReceiverState state) async {
+        await tester.pumpWidget(_fixture(
+          size: size,
+          state: state,
+          onRetry: () {},
+          onDisconnect: () {},
+        ));
+        await tester.pumpAndSettle();
+      }
+
+      final show = find.byTooltip('Show session controls');
+      final close = find.byTooltip('Close session controls');
+      await render(ReceiverState.connecting);
+      expect(calls, isEmpty);
+      expect(close, findsOneWidget);
+      await render(ReceiverState.connected);
+      expect(calls, [true]);
+      expect(show, findsOneWidget);
+      expect(close, findsNothing);
+
+      await render(ReceiverState.reconnecting);
+      expect(show, findsOneWidget);
+      await tester.tap(show);
+      await tester.pumpAndSettle();
+      expect(close, findsOneWidget);
+      await render(ReceiverState.reconnecting);
+      expect(close, findsOneWidget);
+      await render(ReceiverState.connected);
+      expect(show, findsOneWidget);
+      expect(close, findsNothing);
+
+      await render(ReceiverState.failed);
+      expect(close, findsOneWidget);
+      expect(show, findsNothing);
+      expect(find.text('Retry').hitTestable(), findsOneWidget);
+      await render(ReceiverState.connecting);
+      await render(ReceiverState.connected);
+      expect(show, findsOneWidget);
+      expect(find.text('Disconnect'), findsNothing);
+      expect(calls, [true]);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(calls, [true, false]);
+    });
+  }
+
+  test('Disconnect cancels a retry still waiting for cleanup', () async {
+    final controller = ReceiverController(LocalStore(Directory.systemTemp));
+    addTearDown(controller.dispose);
+    controller.selected = PairedHost(
+      HostAddress('192.0.2.1', List.filled(64, 'a').join()),
+      'Studio Mac',
+      'test-token',
+    );
+    controller.state = ReceiverState.failed;
+    final states = <ReceiverState>[];
+    controller.addListener(() => states.add(controller.state));
+    final retry = controller.connect();
+    expect(controller.state, ReceiverState.connecting);
+    await controller.disconnect();
+    await retry;
+    expect(states, [ReceiverState.connecting, ReceiverState.idle]);
+  });
+}
+
+Future<void> _loadFont(String family, String path) {
+  final loader = FontLoader(family)
+    ..addFont(File(path).readAsBytes().then(ByteData.sublistView));
+  return loader.load();
+}
+
+Widget _fixture({
+  required Size size,
+  required ReceiverState state,
+  required VoidCallback onRetry,
+  required VoidCallback onDisconnect,
+  GlobalKey? preview,
+  String device = 'Studio Mac',
+  List<ui.DisplayFeature> displayFeatures = const [],
+  double scale = 1,
+  bool reduceMotion = false,
+}) {
+  final theme = aeduxTheme();
+  return MaterialApp(
+    debugShowCheckedModeBanner: false,
+    theme: _previewFont.isEmpty
+        ? theme
+        : theme.copyWith(
+            textTheme: theme.textTheme.apply(fontFamily: 'ViewerPreview'),
+          ),
+    home: MediaQuery(
+      data: MediaQueryData(
+        size: size,
+        displayFeatures: displayFeatures,
+        textScaler: TextScaler.linear(scale),
+        disableAnimations: reduceMotion,
+      ),
+      child: RepaintBoundary(
+        key: preview,
+        child: SessionViewer(
+          device: device,
+          mode: DisplayMode.mirror,
+          state: state,
+          onRetry: onRetry,
+          onDisconnect: onDisconnect,
+          stream: const _SyntheticDesktop(key: _videoKey),
+        ),
+      ),
+    ),
+  );
+}
+
+class _SyntheticDesktop extends StatelessWidget {
+  const _SyntheticDesktop({super.key});
+
+  @override
+  Widget build(BuildContext context) => MediaQuery.withNoTextScaling(
+    child: const FittedBox(
+      fit: BoxFit.contain,
+      child: SizedBox(
+        width: 640,
+        height: 360,
+        child: ColoredBox(
+          color: Color(0xff373b42),
+          child: Padding(
+            padding: EdgeInsets.all(44),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: Color(0xfff7f7f7),
+                borderRadius: BorderRadius.all(Radius.circular(12)),
+              ),
+              child: Padding(
+                padding: EdgeInsets.all(28),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Notes', style: TextStyle(color: charcoal, fontSize: 22)),
+                    SizedBox(height: 12),
+                    Divider(),
+                    SizedBox(height: 18),
+                    Text('Workspace', style: TextStyle(color: charcoal, fontSize: 38)),
+                    SizedBox(height: 20),
+                    SizedBox(width: 270, child: Divider()),
+                    SizedBox(height: 14),
+                    SizedBox(width: 200, child: Divider()),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
