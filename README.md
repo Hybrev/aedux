@@ -46,6 +46,16 @@ For an Extend release check, use Android and iOS phones with different display s
 
 Profile and debug builds log interval summaries. Read Android receiver logs via `adb logcat`, macOS logs in Console, and Windows native capture logs in a debugger. Compare host CPU, captured and delivered fps, skipped frames, readback wait, CPU scaling, I420 conversion, encode and decode times, packet loss, and jitter-buffer delay where reported. For a 30 fps comparison, rebuild the updated host with `--dart-define=AEDUX_CAPTURE_FPS=30`. Record the baseline capture rate separately.
 
+For active-window drops, compare three one-minute runs per preset and transport with the same monitor size and phone. Use the same scrolling, window dragging, and video sequence for each run. Exclude idle and setup intervals. Compare the six-second host callback and handoff rates, pool stalls, replaced frames, and sender and receiver frame-count deltas. Record decoded size, freezes, and p95 motion latency. Test Smooth and Native on Wi-Fi and USB separately. The Smooth target is at least 55 decoded fps on a capable 60 Hz receiver during continuous motion.
+
+### Native 60 fps on macOS
+
+Select **Native** and run `swiftc test/macos_extend_motion.swift -o /tmp/aedux-motion && /tmp/aedux-motion` while Extend is connected. The tool shows a numbered moving pattern only on the Aedux virtual display. It warms up for two seconds, then measures source submissions for one minute. It also reports Metal presentation timestamps when macOS supplies them. Pass the numeric display ID if there are multiple Aedux displays.
+
+For each run, compare the source with the host’s raw ScreenCaptureKit callbacks, accepted images, WebRTC handoffs, and encoded dimensions and frame counts. Compare those with the receiver’s decoded dimensions, decoded fps, dropped frames, and freezes. Idle callbacks contain no new desktop frame. The host logs p99 handoff gaps and the lowest one-second handoff count in the first six full seconds of each interval. Use a high-speed recording of the phone’s numbered frames to measure unique visible frames and presentation gaps.
+
+For the native 60 fps check, use three one-minute runs per transport at the same resolution. Require 59.5–60.5 unique visible fps on average, at least 59 in each one-second bin, p99 presentation gaps of at most 20 ms, and zero freezes. Record the host and phone results separately.
+
 ### macOS Extend latency trial
 
 The fixed-size fallback uses the existing macOS 2× backing at a 1920 × 1080 video target. To compare against the 1× fallback, run `flutter run -d macos --profile --dart-define=AEDUX_EXTEND_1X=true` and connect from an older client that omits display dimensions. Check for `Extend size accepted` and confirm the reported backing and workspace are both 1920 × 1080. Record whether the fallback used 1× or 2× before comparing measurements.

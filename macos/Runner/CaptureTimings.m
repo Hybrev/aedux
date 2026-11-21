@@ -1,10 +1,12 @@
 #import "CaptureTimings.h"
 
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+
 #include <math.h>
 #include <os/log.h>
 #include <stdlib.h>
 
-enum { kTimingSamples = 512 };
+enum { kIntervalSeconds = 6, kTimingSamples = 512 };
 
 typedef struct {
   double values[kTimingSamples];
@@ -31,13 +33,24 @@ static void AppendTiming(NSMutableString *log, NSString *label, CaptureTimingSam
   qsort(samples->values, count, sizeof(double), CompareTiming);
   double median = (samples->values[(count - 1) / 2] + samples->values[count / 2]) / 2;
   double p95 = samples->values[(count * 95 + 99) / 100 - 1];
-  [log appendFormat:@" %@_p50_ms=%.2f %@_p95_ms=%.2f", label, median, label, p95];
+  double p99 = samples->values[(count * 99 + 99) / 100 - 1];
+  [log appendFormat:@" %@_p50_ms=%.2f %@_p95_ms=%.2f %@_p99_ms=%.2f",
+      label, median, label, p95, label, p99];
   samples->count = 0;
 }
 
 @implementation CaptureTimings {
   CMTime _intervalStart;
   unsigned int _frameCount;
+  unsigned int _framesPerSecond[kIntervalSeconds];
+  unsigned int _callbackCount;
+  unsigned int _acceptedCount;
+  unsigned int _idleCount;
+  unsigned int _blankCount;
+  unsigned int _inactiveCount;
+  CMTime _lastHandoff;
+  CaptureTimingSamples _handoffGaps;
+  unsigned int _poolStalls;
   unsigned int _replacedCount;
   CaptureTimingSamples _displayToCallback;
   CaptureTimingSamples _callbackToWebRTC;
@@ -50,28 +63,65 @@ static void AppendTiming(NSMutableString *log, NSString *label, CaptureTimingSam
   return self;
 }
 
+- (void)callbackAt:(CMTime)arrival status:(NSNumber *)status width:(size_t)width height:(size_t)height {
+  double elapsed = CMTimeGetSeconds(CMTimeSubtract(arrival, _intervalStart));
+  if (elapsed >= kIntervalSeconds) {
+    unsigned int minimum = _framesPerSecond[0];
+    for (size_t i = 0; i < kIntervalSeconds; i++) {
+      minimum = MIN(minimum, _framesPerSecond[i]);
+      _framesPerSecond[i] = 0;
+    }
+    NSMutableString *log = [NSMutableString stringWithFormat:
+        @"Aedux macOS capture %zux%zu callback_fps=%.1f accepted_fps=%.1f handoff_fps=%.1f min_handoffs_per_second=%u "
+         "idle=%u blank=%u suspended_or_stopped=%u pool_stalls=%u replaced_frames=%u",
+        width, height, _callbackCount / elapsed, _acceptedCount / elapsed, _frameCount / elapsed, minimum,
+        _idleCount, _blankCount, _inactiveCount, _poolStalls, _replacedCount];
+    AppendTiming(log, @"handoff_gap", &_handoffGaps);
+    AppendTiming(log, @"display_to_callback", &_displayToCallback);
+    AppendTiming(log, @"callback_to_webrtc", &_callbackToWebRTC);
+    os_log(OS_LOG_DEFAULT, "%{public}@", log);
+    _intervalStart = arrival;
+    _frameCount = 0;
+    _callbackCount = 0;
+    _acceptedCount = 0;
+    _idleCount = 0;
+    _blankCount = 0;
+    _inactiveCount = 0;
+    _poolStalls = 0;
+    _replacedCount = 0;
+  }
+  _callbackCount++;
+  switch (status.integerValue) {
+    case SCFrameStatusIdle: _idleCount++; break;
+    case SCFrameStatusBlank: _blankCount++; break;
+    case SCFrameStatusSuspended:
+    case SCFrameStatusStopped: _inactiveCount++; break;
+    default: break;
+  }
+}
+
+- (void)acceptedFrame {
+  _acceptedCount++;
+}
+
+- (void)stalledOnPool {
+  _poolStalls++;
+}
+
 - (void)replacedPendingFrame {
   _replacedCount++;
 }
 
-- (void)recordWidth:(size_t)width height:(size_t)height displayed:(CMTime)displayed
-            arrival:(CMTime)arrival handoff:(CMTime)handoff {
+- (void)recordDisplayed:(CMTime)displayed arrival:(CMTime)arrival handoff:(CMTime)handoff {
   _frameCount++;
+  double elapsed = CMTimeGetSeconds(CMTimeSubtract(handoff, _intervalStart));
+  if (elapsed >= 0 && elapsed < kIntervalSeconds) {
+    _framesPerSecond[(size_t)elapsed]++;
+  }
+  AddTiming(&_handoffGaps, _lastHandoff, handoff);
+  _lastHandoff = handoff;
   AddTiming(&_displayToCallback, displayed, arrival);
   AddTiming(&_callbackToWebRTC, arrival, handoff);
-
-  double elapsed = CMTimeGetSeconds(CMTimeSubtract(handoff, _intervalStart));
-  if (elapsed >= 6) {
-    NSMutableString *log = [NSMutableString stringWithFormat:
-        @"Aedux macOS capture %zux%zu capture_fps=%.1f replaced_frames=%u",
-        width, height, _frameCount / elapsed, _replacedCount];
-    AppendTiming(log, @"display_to_callback", &_displayToCallback);
-    AppendTiming(log, @"callback_to_webrtc", &_callbackToWebRTC);
-    os_log(OS_LOG_DEFAULT, "%{public}@", log);
-    _intervalStart = handoff;
-    _frameCount = 0;
-    _replacedCount = 0;
-  }
 }
 
 @end

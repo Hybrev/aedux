@@ -37,7 +37,7 @@ static CMTime SampleDisplayTime(CMSampleBufferRef sample) {
   CMSampleBufferRef _pending;
   SCStreamConfiguration *_pendingConfiguration;
   CMTime _pendingArrival;
-  BOOL _retryScheduled;
+  id _poolObserver;
 }
 
 - (instancetype)initWithDelegate:(id<RTCVideoCapturerDelegate>)delegate
@@ -68,7 +68,15 @@ static CMTime SampleDisplayTime(CMSampleBufferRef sample) {
   _pendingConfiguration = nil;
 }
 
+- (void)stopObservingPool {
+  if (_poolObserver != nil) {
+    [[NSNotificationCenter defaultCenter] removeObserver:_poolObserver];
+    _poolObserver = nil;
+  }
+}
+
 - (void)dealloc {
+  [self stopObservingPool];
   if (_pending != NULL) CFRelease(_pending);
   if (_pool != NULL) CVPixelBufferPoolRelease(_pool);
 }
@@ -77,6 +85,7 @@ static CMTime SampleDisplayTime(CMSampleBufferRef sample) {
   size_t width = CVPixelBufferGetWidth(image);
   size_t height = CVPixelBufferGetHeight(image);
   if (_pool == NULL || _width != width || _height != height) {
+    [self stopObservingPool];
     if (_pool != NULL) CVPixelBufferPoolRelease(_pool);
     _pool = NULL;
     NSDictionary *attributes = @{
@@ -88,6 +97,15 @@ static CMTime SampleDisplayTime(CMSampleBufferRef sample) {
     CVReturn status = CVPixelBufferPoolCreate(
         kCFAllocatorDefault, NULL, (__bridge CFDictionaryRef)attributes, &_pool);
     if (status != kCVReturnSuccess) return status;
+    __weak CaptureDelivery *weakDelivery = self;
+    dispatch_queue_t queue = _queue;
+    _poolObserver = [[NSNotificationCenter defaultCenter]
+        addObserverForName:(__bridge NSString *)kCVPixelBufferPoolFreeBufferNotification
+        object:(__bridge id)_pool queue:nil usingBlock:^(__unused NSNotification *note) {
+          dispatch_async(queue, ^{
+            [weakDelivery deliverPending];
+          });
+        }];
     _width = width;
     _height = height;
   }
@@ -105,19 +123,25 @@ static CMTime SampleDisplayTime(CMSampleBufferRef sample) {
 }
 
 - (void)submitSample:(CMSampleBufferRef)sample {
-  CMTime arrival = _timings == nil ? kCMTimeInvalid : CMClockGetTime(CMClockGetHostTimeClock());
-  if (!self.active || !CMSampleBufferIsValid(sample) ||
-      !CMTIME_IS_NUMERIC(CMSampleBufferGetPresentationTimeStamp(sample))) return;
+  if (!self.active) return;
   SCStreamConfiguration *configuration = self.configuration;
+  BOOL valid = CMSampleBufferIsValid(sample);
+  NSNumber *status = valid ? SampleMetadata(sample)[SCStreamFrameInfoStatus] : nil;
+  CMTime arrival = kCMTimeInvalid;
+  if (_timings != nil) {
+    arrival = CMClockGetTime(CMClockGetHostTimeClock());
+    [_timings callbackAt:arrival status:status width:configuration.width height:configuration.height];
+  }
+  if (!valid || !CMTIME_IS_NUMERIC(CMSampleBufferGetPresentationTimeStamp(sample))) return;
   CVPixelBufferRef image = CMSampleBufferGetImageBuffer(sample);
   if (image == NULL || CVPixelBufferGetWidth(image) != configuration.width ||
       CVPixelBufferGetHeight(image) != configuration.height) return;
 
-  NSNumber *status = SampleMetadata(sample)[SCStreamFrameInfoStatus];
   if (status != nil && (status.integerValue == SCFrameStatusIdle ||
                         status.integerValue == SCFrameStatusSuspended ||
                         status.integerValue == SCFrameStatusStopped)) return;
 
+  [_timings acceptedFrame];
   if (_pending != NULL) {
     CFRelease(_pending);
     [_timings replacedPendingFrame];
@@ -142,7 +166,7 @@ static CMTime SampleDisplayTime(CMSampleBufferRef sample) {
     if (_detachSurfaces) {
       CVReturn status = [self copyImage:image into:&copy];
       if (status == kCVReturnWouldExceedAllocationThreshold) {
-        [self retryPending];
+        [_timings stalledOnPool];
         return;
       }
       if (status != kCVReturnSuccess) {
@@ -154,8 +178,6 @@ static CMTime SampleDisplayTime(CMSampleBufferRef sample) {
     // In Extend, WebRTC owns a copy and cannot hold onto a ScreenCaptureKit surface.
     CMTime timestamp = CMSampleBufferGetPresentationTimeStamp(sample);
     CVPixelBufferRef frameImage = copy != NULL ? copy : image;
-    size_t width = CVPixelBufferGetWidth(frameImage);
-    size_t height = CVPixelBufferGetHeight(frameImage);
     RTCCVPixelBuffer *buffer = [[RTCCVPixelBuffer alloc] initWithPixelBuffer:frameImage];
     if (copy != NULL) CVPixelBufferRelease(copy);
     CMTime displayed = _timings == nil ? kCMTimeInvalid : SampleDisplayTime(sample);
@@ -168,25 +190,10 @@ static CMTime SampleDisplayTime(CMSampleBufferRef sample) {
     if (!self.active || configuration != self.configuration) return;
     [_capturer.delegate capturer:_capturer didCaptureVideoFrame:frame];
     if (_timings != nil) {
-      [_timings recordWidth:width
-                     height:height
-                  displayed:displayed
-                    arrival:_pendingArrival
-                    handoff:CMClockGetTime(CMClockGetHostTimeClock())];
+      [_timings recordDisplayed:displayed arrival:_pendingArrival
+                        handoff:CMClockGetTime(CMClockGetHostTimeClock())];
     }
   }
 }
 
-- (void)retryPending {
-  if (_retryScheduled) return;
-  _retryScheduled = YES;
-  __weak CaptureDelivery *weakDelivery = self;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC), _queue, ^{
-    CaptureDelivery *delivery = weakDelivery;
-    if (delivery != nil) {
-      delivery->_retryScheduled = NO;
-      [delivery deliverPending];
-    }
-  });
-}
 @end

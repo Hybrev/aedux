@@ -114,8 +114,11 @@ static FlutterError *CaptureEnded(void) {
       }
       RTCVideoSource *source = [plugin.peerConnectionFactory videoSourceForScreenCast:YES];
       self.source = source;
-      SCStreamConfiguration *configuration = CaptureConfiguration(
-          captureSize, CMTimeMake(1, frameRate));
+      self.capturingExtend = !CGSizeEqualToSize(sourceSize, CGSizeZero);
+      // The virtual display already clocks updates at 60 Hz.
+      CMTime interval = self.capturingExtend && frameRate == 60
+          ? kCMTimeZero : CMTimeMake(1, frameRate);
+      SCStreamConfiguration *configuration = CaptureConfiguration(captureSize, interval);
 
       SCStream *stream = [[SCStream alloc] initWithFilter:filter
                                            configuration:configuration
@@ -134,7 +137,6 @@ static FlutterError *CaptureEnded(void) {
       }
 
       self.sourceSize = nativeSize;
-      self.capturingExtend = !CGSizeEqualToSize(sourceSize, CGSizeZero);
       CaptureDelivery *delivery = [[CaptureDelivery alloc]
           initWithDelegate:source queue:queue
           detachSurfaces:self.capturingExtend

@@ -2,7 +2,9 @@
 #import <Foundation/Foundation.h>
 
 @interface CaptureTimings : NSObject
+- (void)callbackAt:(CMTime)arrival status:(NSNumber *)status width:(size_t)width height:(size_t)height;
+- (void)acceptedFrame;
+- (void)stalledOnPool;
 - (void)replacedPendingFrame;
-- (void)recordWidth:(size_t)width height:(size_t)height displayed:(CMTime)displayed
-            arrival:(CMTime)arrival handoff:(CMTime)handoff;
+- (void)recordDisplayed:(CMTime)displayed arrival:(CMTime)arrival handoff:(CMTime)handoff;
 @end

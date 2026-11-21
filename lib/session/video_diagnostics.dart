@@ -124,6 +124,22 @@ List<String> videoIntervalMetrics(StatsReport current, StatsReport? previous) {
   final fps = values['framesPerSecond'];
   if (fps is num) add('fps', fps, 1);
   final outbound = current.type == 'outbound-rtp';
+  final frameCount = delta(outbound ? 'framesEncoded' : 'framesDecoded');
+  add(outbound ? 'frames_encoded' : 'frames_decoded', frameCount, 0);
+  if (previous != null) {
+    final microseconds = current.timestamp - previous.timestamp;
+    if (microseconds.isFinite && microseconds > 0) {
+      if (frameCount != null) {
+        add(
+          outbound ? 'encoded_fps' : 'decoded_fps',
+          frameCount * Duration.microsecondsPerSecond / microseconds,
+          2,
+        );
+      }
+      final bytes = delta(outbound ? 'bytesSent' : 'bytesReceived');
+      if (bytes != null) add('mbps', bytes * 8 / microseconds, 2);
+    }
+  }
   final implementation =
       values[outbound ? 'encoderImplementation' : 'decoderImplementation'];
   if (implementation is String && implementation.isNotEmpty) {
@@ -152,6 +168,7 @@ List<String> videoIntervalMetrics(StatsReport current, StatsReport? previous) {
     'jitterBufferEmittedCount',
   );
   duration('decode_ms', 'totalDecodeTime', 'framesDecoded');
+  add('frames_rendered', delta('framesRendered'), 0);
   add('frames_dropped', delta('framesDropped'), 0);
   add('freezes', delta('freezeCount'), 0);
   final freezeSeconds = delta('totalFreezesDuration');
