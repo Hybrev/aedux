@@ -9,6 +9,9 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "display_bridge.cpp"
   "windows_capture.cpp"
+  "capture_diagnostics.cpp"
+  "capture_frames.cpp"
+  "capture_pixels.cpp"
   "usb_adapters.cpp"
   "flutter_window.cpp"
   "main.cpp"

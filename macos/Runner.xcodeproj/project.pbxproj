@@ -30,6 +30,8 @@
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
 		EA1700010000000000000001 /* DisplayBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = EA1700010000000000000002 /* DisplayBridge.m */; };
 		EA1700010000000000000004 /* MacScreenCapture.m in Sources */ = {isa = PBXBuildFile; fileRef = EA1700010000000000000005 /* MacScreenCapture.m */; };
+		EA1700010000000000000011 /* CaptureDelivery.m in Sources */ = {isa = PBXBuildFile; fileRef = EA1700010000000000000010 /* CaptureDelivery.m */; };
+		EA1700010000000000000021 /* CaptureTimings.m in Sources */ = {isa = PBXBuildFile; fileRef = EA1700010000000000000020 /* CaptureTimings.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -86,6 +88,10 @@
 		EA1700010000000000000003 /* DisplayBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = DisplayBridge.h; sourceTree = "<group>"; };
 		EA1700010000000000000005 /* MacScreenCapture.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MacScreenCapture.m; sourceTree = "<group>"; };
 		EA1700010000000000000006 /* MacScreenCapture.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MacScreenCapture.h; sourceTree = "<group>"; };
+		EA1700010000000000000010 /* CaptureDelivery.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = CaptureDelivery.m; sourceTree = "<group>"; };
+		EA1700010000000000000012 /* CaptureDelivery.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CaptureDelivery.h; sourceTree = "<group>"; };
+		EA1700010000000000000020 /* CaptureTimings.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = CaptureTimings.m; sourceTree = "<group>"; };
+		EA1700010000000000000022 /* CaptureTimings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = CaptureTimings.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -178,6 +184,10 @@
 				EA1700010000000000000003 /* DisplayBridge.h */,
 				EA1700010000000000000005 /* MacScreenCapture.m */,
 				EA1700010000000000000006 /* MacScreenCapture.h */,
+				EA1700010000000000000020 /* CaptureTimings.m */,
+				EA1700010000000000000022 /* CaptureTimings.h */,
+				EA1700010000000000000010 /* CaptureDelivery.m */,
+				EA1700010000000000000012 /* CaptureDelivery.h */,
 				33E51913231747F40026EE4D /* DebugProfile.entitlements */,
 				33E51914231749380026EE4D /* Release.entitlements */,
 				33CC11242044D66E0003C045 /* Resources */,
@@ -367,6 +377,8 @@
 				33CC11132044BFA00003C045 /* MainFlutterWindow.swift in Sources */,
 				EA1700010000000000000001 /* DisplayBridge.m in Sources */,
 				EA1700010000000000000004 /* MacScreenCapture.m in Sources */,
+				EA1700010000000000000021 /* CaptureTimings.m in Sources */,
+				EA1700010000000000000011 /* CaptureDelivery.m in Sources */,
 				33CC10F12044A3C60003C045 /* AppDelegate.swift in Sources */,
 				335BBD1B22A9A15E00E9071D /* GeneratedPluginRegistrant.swift in Sources */,
 			);
