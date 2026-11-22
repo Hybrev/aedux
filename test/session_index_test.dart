@@ -6,13 +6,25 @@ import 'package:aedux/session/paired_host.dart';
 import 'package:aedux/session/receiver_saved_hosts.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+class _FailingStore extends LocalStore {
+  _FailingStore(super.directory);
+
+  bool failWrite = false;
+
+  @override
+  Future<void> write(String name, Json json) async {
+    if (failWrite) throw const FileSystemException('Test write failure');
+    await super.write(name, json);
+  }
+}
+
 void main() {
   test(
     'A saved LAN host keeps its identity and token when USB is added',
     () async {
       final directory = await Directory.systemTemp.createTemp('aedux-hosts-');
       addTearDown(() => directory.delete(recursive: true));
-      final store = LocalStore(directory);
+      final store = _FailingStore(directory);
       final pin = 'a' * 64;
       await store.write('hosts', {
         pin: {
@@ -27,8 +39,10 @@ void main() {
       await hosts.load();
       final host = hosts.known[pin]!;
       expect(host.host.transport, LinkTransport.lan);
+      expect(host.displayName, 'Host');
+      await hosts.setNickname(pin, '  Studio  ');
       hosts.remember(
-        host.withAddress(
+        hosts.known[pin]!.withAddress(
           HostAddress('192.168.42.1', pin, transport: LinkTransport.usb),
           prefer: true,
         ),
@@ -42,6 +56,30 @@ void main() {
       expect(saved.token, 'saved-token');
       expect(saved.host.transport, LinkTransport.usb);
       expect(saved.addressFor(LinkTransport.lan)?.address, '192.0.2.1');
+      expect(saved.displayName, 'Studio');
+
+      final repaired = reopened.rememberPairing(
+        PairedHost(HostAddress('192.0.2.2', pin), 'Updated host', 'new-token'),
+      );
+      await reopened.save();
+      expect(repaired.displayName, 'Studio');
+      expect(repaired.addressFor(LinkTransport.usb)?.address, '192.168.42.1');
+      expect(repaired.token, 'new-token');
+
+      store.failWrite = true;
+      await expectLater(
+        reopened.setNickname(pin, 'Desk'),
+        throwsA(isA<LinkException>()),
+      );
+      expect(reopened.known[pin], same(repaired));
+      store.failWrite = false;
+      await reopened.setNickname(pin, '  ');
+
+      final cleared = ReceiverSavedHosts(store);
+      await cleared.load();
+      expect(cleared.known[pin]?.displayName, 'Updated host');
+      expect(cleared.known[pin]?.nickname, isNull);
+      expect(cleared.known[pin]?.token, 'new-token');
     },
   );
 

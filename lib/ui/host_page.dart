@@ -4,13 +4,31 @@ import '../platform/desktop_capture.dart';
 import '../session/display_size.dart';
 import '../session/host_service.dart';
 import '../session/local_link.dart';
+import 'adaptive_form.dart';
 import 'host_pairing.dart';
 import 'shared.dart';
 
-class HostPage extends StatelessWidget {
+class HostPage extends StatefulWidget {
   const HostPage(this.host, {super.key});
 
   final HostService host;
+
+  @override
+  State<HostPage> createState() => _HostPageState();
+}
+
+class _HostPageState extends State<HostPage> {
+  final _connectionKey = GlobalKey();
+  final _settingsKey = GlobalKey();
+  final _quality = ExpansibleController();
+
+  HostService get host => widget.host;
+
+  @override
+  void dispose() {
+    _quality.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -19,54 +37,109 @@ class HostPage extends StatelessWidget {
       final device = host.connectedDevice;
       final mode = host.activeMode;
       final request = host.pairing;
-      final active = device != null && mode != null;
-      return SetupPage(
-        title: active ? 'Session active' : null,
-        desktop: true,
-        width: active ? 600 : 1024,
-        sections: [
-          if (host.error case final error?) ...[
-            StatusPanel(title: error, icon: Icons.error_outline),
-            const SizedBox(height: 16),
-          ],
-          if (request != null && request.token == null && !request.denied) ...[
-            CloudPanel(
-              child: HostApproval(
-                key: ObjectKey(request),
-                request: request,
-                onDecision: host.approve,
-              ),
+      final notices = <Widget>[
+        if (host.error case final error?)
+          StatusPanel(title: error, icon: Icons.error_outline),
+        if (request != null && request.token == null && !request.denied)
+          CloudPanel(
+            child: HostApproval(
+              key: ObjectKey(request),
+              request: request,
+              onDecision: host.approve,
             ),
-            const SizedBox(height: 16),
+          ),
+      ];
+      if (device != null && mode != null) {
+        return SetupPage(
+          title: 'Session active',
+          desktop: true,
+          width: 600,
+          sections: [
+            for (final notice in notices) ...[
+              notice,
+              const SizedBox(height: 24),
+            ],
+            _ActiveSession(host: host, device: device, mode: mode),
           ],
-          if (device != null && mode != null)
-            _ActiveSession(host: host, device: device, mode: mode)
-          else
-            LayoutBuilder(
-              builder: (context, bounds) {
-                final devices = _HostDevices(host: host);
-                final settings = _HostSettings(host: host);
-                const gap = 24.0;
-                if (bounds.maxWidth < 2 * 320 + gap) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    spacing: gap,
-                    children: [devices, settings],
-                  );
-                }
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: gap,
-                  children: [
-                    Expanded(child: devices),
-                    Expanded(child: settings),
-                  ],
-                );
-              },
-            ),
-        ],
+        );
+      }
+      return Scaffold(
+        appBar: setupAppBar(context, desktop: true),
+        body: SafeArea(
+          top: false,
+          child: LayoutBuilder(
+            builder: (context, bounds) {
+              final wide = bounds.maxWidth >= 2 * 320 + 3 * 24;
+              final connection = Column(
+                key: _connectionKey,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 24,
+                children: [
+                  _HostDevices(host: host),
+                  ...notices,
+                ],
+              );
+              final settings = _HostSettings(
+                key: _settingsKey,
+                host: host,
+                quality: _quality,
+              );
+              return KeepFocusVisible(
+                constraints: bounds,
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: wide ? 1024 : 568),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: wide
+                          ? Row(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              spacing: 24,
+                              children: [
+                                Expanded(
+                                  child: _HostPane(
+                                    'host-connection',
+                                    connection,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: _HostPane('host-settings', settings),
+                                ),
+                              ],
+                            )
+                          : _HostPane(
+                              'host-stacked',
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                spacing: 32,
+                                children: [connection, settings],
+                              ),
+                            ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
       );
     },
+  );
+}
+
+class _HostPane extends StatelessWidget {
+  const _HostPane(this.storageKey, this.child);
+
+  final String storageKey;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    key: PageStorageKey(storageKey),
+    padding: const EdgeInsets.only(top: 32, bottom: 24),
+    primary: false,
+    child: child,
   );
 }
 
@@ -78,116 +151,166 @@ class _HostDevices extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
-    spacing: 12,
+    spacing: 24,
     children: [
       const ScreenTitle('Connect a display', desktop: true),
-      Text(
-        'Open Aedux on your phone, choose ${host.name}, then tap Connect.',
-        style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
-      ),
-      const SizedBox(height: 8),
-      StatusPanel(
-        title: !host.listening
-            ? 'Starting local host…'
-            : host.busy
-            ? 'Updating display session…'
-            : 'Waiting for a phone',
-        icon: host.listening && !host.busy ? Icons.phone_android : Icons.sync,
-        detail: host.listening && !host.busy && host.paired.isEmpty
-            ? 'Pair a phone before connecting.'
-            : null,
-      ),
-      Wrap(
+      if (host.paired.isNotEmpty)
+        Text(
+          'On your phone, choose ${host.name}.',
+          style: Theme.of(context).textTheme.titleLarge?.copyWith(
+            fontWeight: FontWeight.w200,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         spacing: 8,
-        runSpacing: 8,
         children: [
           CloudButton(
-            variant: CloudButtonVariant.secondary,
+            variant: host.paired.isEmpty
+                ? CloudButtonVariant.primary
+                : CloudButtonVariant.secondary,
             onPressed: host.listening
-                ? () => showDialog<void>(
-                    context: context,
-                    builder: (_) => HostPairingDialog(host: host),
+                ? () => showAdaptiveForm<void>(
+                    context,
+                    (_) => HostPairingDialog(host: host),
                   )
                 : null,
             icon: const Icon(Icons.qr_code),
             child: const Text('Pair with QR code'),
           ),
           CloudButton(
-            variant: CloudButtonVariant.text,
+            variant: CloudButtonVariant.secondary,
             onPressed: () => showDialog<void>(
               context: context,
               builder: (_) => PairedPhonesDialog(host: host),
             ),
+            icon: const Icon(Icons.phone_android),
             child: const Text('Paired devices'),
           ),
         ],
       ),
+      if (!host.listening || host.busy || host.paired.isNotEmpty)
+        StatusText(
+          !host.listening
+              ? 'Starting local host…'
+              : host.busy
+              ? 'Updating display session…'
+              : 'Waiting for a phone',
+          icon: host.listening && !host.busy ? Icons.phone_android : Icons.sync,
+        ),
     ],
   );
 }
 
 class _HostSettings extends StatelessWidget {
-  const _HostSettings({required this.host});
+  const _HostSettings({super.key, required this.host, required this.quality});
 
   final HostService host;
+  final ExpansibleController quality;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 24,
+      children: [
+        CloudPanel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 16,
+            children: [
+              const SectionHeading('Displays'),
+              if (!host.canExtend)
+                const Text('This computer supports Mirror only.'),
+              if (host.displays.isNotEmpty)
+                InputDecorator(
+                  decoration: const InputDecoration(
+                    labelText: 'Mirror display',
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value:
+                          host.displays.any(
+                            (display) => display.id == host.mirrorSource,
+                          )
+                          ? host.mirrorSource
+                          : null,
+                      hint: const Text('Default display'),
+                      isExpanded: true,
+                      itemHeight: null,
+                      onChanged: host.busy ? null : host.selectMirrorSource,
+                      items: [
+                        for (final display in host.displays)
+                          DropdownMenuItem(
+                            value: display.id,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Text(display.name),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              _ExtendMonitorSettings(host),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: CloudButton(
+                  variant: CloudButtonVariant.text,
+                  onPressed: host.busy ? null : host.refreshDisplays,
+                  child: const Text('Refresh displays'),
+                ),
+              ),
+            ],
+          ),
+        ),
+        CloudPanel(child: _StreamQuality(host, quality)),
+        CloudPanel(child: _UsbAdapterSettings(host)),
+      ],
+    );
+  }
+}
+
+class _StreamQuality extends StatelessWidget {
+  const _StreamQuality(this.host, this.controller);
+
+  final HostService host;
+  final ExpansibleController controller;
 
   @override
   Widget build(BuildContext context) {
     final type = Theme.of(context).textTheme;
-    return CloudPanel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 12,
+    final summary = [
+      '${host.savedResolution.lines}p',
+      if (host.supportsExtendQuality)
+        switch (host.savedExtendQuality) {
+          StreamResolution.p1080 => 'Smooth',
+          StreamResolution.p720 => 'Lower bandwidth',
+          StreamResolution.native => 'Native',
+          StreamResolution.p540 => '540p',
+        },
+    ].join(' · ');
+    return FocusRing(
+      child: ExpansionTile(
+        controller: controller,
+        tilePadding: EdgeInsets.zero,
+        shape: const Border(),
+        collapsedShape: const Border(),
+        title: const SectionHeading('Stream quality'),
+        subtitle: Text(
+          host.resolutionUnsaved || host.extendQualityUnsaved
+              ? '$summary · Unsaved changes'
+              : summary,
+          style: type.bodySmall,
+        ),
         children: [
-          Text('Display settings', style: type.titleLarge),
-          Text('Display mode', style: type.labelLarge),
-          Text(
-            host.canExtend ? 'Choose Extend or Mirror on your phone.' : 'Choose Mirror on your phone. Extend is unavailable on this computer.',
-          ),
-          if (host.displays.isNotEmpty)
-            InputDecorator(
-              decoration: const InputDecoration(labelText: 'Mirror display'),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<String>(
-                  value:
-                      host.displays.any(
-                        (display) => display.id == host.mirrorSource,
-                      )
-                      ? host.mirrorSource
-                      : null,
-                  hint: const Text('Default display'),
-                  isExpanded: true,
-                  itemHeight: null,
-                  onChanged: host.busy ? null : host.selectMirrorSource,
-                  items: [
-                    for (final display in host.displays)
-                      DropdownMenuItem(
-                        value: display.id,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          child: Text(display.name),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          _ExtendMonitorSettings(host),
-          if (host.supportsExtendQuality)
-            _StreamResolutionSelector(host, extend: true),
+          const SizedBox(height: 16),
           _StreamResolutionSelector(host),
-          const Divider(),
-          Text('Connection', style: type.labelLarge),
-          const Text('Wi-Fi · Local network'),
-          _UsbAdapterSettings(host),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: CloudButton(
-              variant: CloudButtonVariant.text,
-              onPressed: host.busy ? null : host.refreshDisplays,
-              child: const Text('Refresh displays'),
-            ),
-          ),
+          if (host.supportsExtendQuality) ...[
+            const SizedBox(height: 16),
+            _StreamResolutionSelector(host, extend: true),
+          ],
         ],
       ),
     );
@@ -253,15 +376,22 @@ class _UsbAdapterSettings extends StatelessWidget {
   Widget build(BuildContext context) {
     final usb = host.usb;
     final selected = usb.adapters.any((adapter) => adapter.id == usb.selectedId)
-        ? usb.selectedId : null;
+        ? usb.selectedId
+        : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 8,
       children: [
-        Text('USB tethering', style: Theme.of(context).textTheme.labelLarge),
+        SectionHeading(
+          'USB tethering',
+          action: CloudIconButton(
+            label: 'Refresh USB',
+            icon: Icons.refresh,
+            onPressed: host.busy ? null : host.refreshUsbAdapters,
+          ),
+        ),
         if (usb.adapters.isEmpty)
-          const Text('Connect your phone, enable USB tethering, then refresh. '
-              'Your computer must recognize the phone as a USB network adapter.')
+          const Text('Enable USB tethering on your phone.')
         else
           InputDecorator(
             decoration: const InputDecoration(labelText: 'USB adapter'),
@@ -270,16 +400,20 @@ class _UsbAdapterSettings extends StatelessWidget {
                 value: selected,
                 hint: const Text('Select an adapter'),
                 isExpanded: true,
-                onChanged: host.busy || host.pairing != null ? null : (id) {
-                  if (id != null) host.refreshUsbAdapters(selection: id);
-                },
+                onChanged: host.busy || host.pairing != null
+                    ? null
+                    : (id) {
+                        if (id != null) host.refreshUsbAdapters(selection: id);
+                      },
                 items: [
                   const DropdownMenuItem(value: '', child: Text('Off')),
                   for (final adapter in usb.adapters)
                     DropdownMenuItem(
                       value: adapter.id,
-                      child: Text('${adapter.name} · ${adapter.address}',
-                          overflow: TextOverflow.ellipsis),
+                      child: Text(
+                        '${adapter.name} · ${adapter.address}',
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                 ],
               ),
@@ -287,28 +421,23 @@ class _UsbAdapterSettings extends StatelessWidget {
           ),
         if (usb.error case final message?)
           StatusText(message, icon: Icons.info_outline),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            if (usb.address != null)
-              CloudButton(
-                variant: CloudButtonVariant.secondary,
-                onPressed: host.busy ? null : () => showDialog<void>(
-                  context: context,
-                  builder: (_) => HostPairingDialog(
-                    host: host, transport: LinkTransport.usb,
-                  ),
-                ),
-                child: const Text('Pair over USB'),
-              ),
-            CloudButton(
-              variant: CloudButtonVariant.text,
-              onPressed: host.busy ? null : host.refreshUsbAdapters,
-              child: const Text('Refresh USB'),
+        if (usb.address != null)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: CloudButton(
+              variant: CloudButtonVariant.secondary,
+              onPressed: host.busy
+                  ? null
+                  : () => showAdaptiveForm<void>(
+                      context,
+                      (_) => HostPairingDialog(
+                        host: host,
+                        transport: LinkTransport.usb,
+                      ),
+                    ),
+              child: const Text('Pair over USB'),
             ),
-          ],
-        ),
+          ),
       ],
     );
   }
@@ -532,17 +661,18 @@ class _StreamResolutionSelector extends StatelessWidget {
             ),
           ),
         ),
-        Semantics(
-          liveRegion: true,
-          child: Text(
-            updating ? 'Updating stream resolution…' : error ?? 'Maximum video size. The stream may use a lower resolution.',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: error == null
-                  ? Theme.of(context).colorScheme.onSurfaceVariant
-                  : Theme.of(context).colorScheme.error,
+        if (updating || error != null)
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              updating ? 'Updating stream resolution…' : error!,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: error == null
+                    ? Theme.of(context).colorScheme.onSurfaceVariant
+                    : Theme.of(context).colorScheme.error,
+              ),
             ),
           ),
-        ),
         if (unsaved)
           Align(
             alignment: AlignmentDirectional.centerStart,

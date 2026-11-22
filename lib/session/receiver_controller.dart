@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import '../platform/receiver_device_name.dart';
 import 'local_link.dart';
 import 'paired_host.dart';
 import 'receiver_pairing.dart';
@@ -8,7 +9,10 @@ import 'receiver_saved_hosts.dart';
 import 'receiver_session.dart';
 
 export 'paired_host.dart' show PairedHost;
+export 'receiver_pairing.dart' show PairingCodeException;
 export 'receiver_session.dart' show ReceiverState;
+
+typedef PairingOutcome = ({bool approved, LinkException? failure});
 
 class ReceiverController extends ChangeNotifier {
   ReceiverController(this.store, {ReceiverSavedHosts? hosts})
@@ -145,7 +149,7 @@ class ReceiverController extends ChangeNotifier {
         selected?.host.pin != host.host.pin) {
       return;
     }
-    final updated = host.withAddress(endpoint);
+    final updated = (_hosts.known[host.host.pin] ?? host).withAddress(endpoint);
     _hosts.remember(updated);
     selected = updated;
     _session.updateUsbEndpoint(updated);
@@ -164,37 +168,38 @@ class ReceiverController extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> pair(PairInvite invite, String phoneName) async {
-    if (pairing) return;
+  Future<PairingOutcome> pair(
+    PairInvite invite, {
+    bool showFailure = true,
+  }) async {
+    const cancelled = (approved: false, failure: null);
+    if (pairing) return cancelled;
     final generation = ++_pairGeneration;
     pairing = true;
-    message = 'Waiting for approval on the computer…';
+    message = null;
     _notify();
     try {
-      final approved = await _pairing.request(invite, phoneName);
-      if (approved == null || _closed || generation != _pairGeneration) return;
-      final endpoint = approved.host;
-      final pin = endpoint.pin;
-      final alternate = known[pin]?.addressFor(
-        endpoint.transport == LinkTransport.usb
-            ? LinkTransport.lan
-            : LinkTransport.usb,
-      );
-      final host = PairedHost(
-        endpoint,
-        approved.name,
-        approved.token,
-        alternate: alternate,
-      );
-      _hosts.remember(host);
-      await _hosts.save();
-      if (!_closed && generation == _pairGeneration) await select(host);
-    } catch (failure) {
-      if (generation == _pairGeneration) {
-        message = failure is LinkException
-            ? failure.message
-            : 'Could not save the pairing.';
+      final deviceName = await readReceiverDeviceName();
+      if (_closed || generation != _pairGeneration) return cancelled;
+      final approved = await _pairing.request(invite, deviceName);
+      if (approved == null || _closed || generation != _pairGeneration) {
+        return cancelled;
       }
+      final host = _hosts.rememberPairing(approved);
+      await _hosts.save();
+      final saved = known[host.host.pin];
+      if (saved != null && !_closed && generation == _pairGeneration) {
+        await select(saved);
+      }
+      if (_closed || generation != _pairGeneration) return cancelled;
+      return (approved: true, failure: null);
+    } catch (failure) {
+      if (_closed || generation != _pairGeneration) return cancelled;
+      final error = failure is LinkException
+          ? failure
+          : const LinkException('Could not save the pairing.');
+      if (showFailure) message = error.message;
+      return (approved: false, failure: error);
     } finally {
       if (generation == _pairGeneration) {
         pairing = false;
@@ -208,6 +213,12 @@ class ReceiverController extends ChangeNotifier {
     _pairing.cancel();
     pairing = false;
     message = null;
+    _notify();
+  }
+
+  Future<void> setNickname(String pin, String nickname) async {
+    await _hosts.setNickname(pin, nickname);
+    if (selected?.host.pin == pin) selected = known[pin];
     _notify();
   }
 

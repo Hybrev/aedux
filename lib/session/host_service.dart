@@ -71,6 +71,7 @@ class HostService extends ChangeNotifier {
   Timer? _timer;
   bool _closed = false;
   StreamResolution _resolution = StreamResolution.p1080;
+  StreamResolution _savedResolution = StreamResolution.p1080;
   bool _updatingResolution = false;
   bool _resolutionUnsaved = false;
   String? _resolutionError;
@@ -79,12 +80,14 @@ class HostService extends ChangeNotifier {
   String? _extendSizeError;
 
   StreamResolution _extendQuality = StreamResolution.p1080;
+  StreamResolution _savedExtendQuality = StreamResolution.p1080;
   bool _updatingExtendQuality = false;
   bool _extendQualityUnsaved = false;
   String? _extendQualityError;
 
   bool get supportsExtendQuality => capture.supportsExtendQuality;
   StreamResolution get extendQuality => _extendQuality;
+  StreamResolution get savedExtendQuality => _savedExtendQuality;
   bool get updatingExtendQuality => _updatingExtendQuality;
   bool get extendQualityUnsaved => _extendQualityUnsaved;
   String? get extendQualityError => _extendQualityError;
@@ -107,6 +110,7 @@ class HostService extends ChangeNotifier {
   bool get listening => _server != null;
   int? get localPort => _server?.port;
   StreamResolution get resolution => _resolution;
+  StreamResolution get savedResolution => _savedResolution;
   bool get updatingResolution => _updatingResolution;
   bool get resolutionUnsaved => _resolutionUnsaved;
   String? get resolutionError => _resolutionError;
@@ -125,6 +129,7 @@ class HostService extends ChangeNotifier {
       } on FileSystemException {
         _resolution = StreamResolution.p1080;
       }
+      _savedResolution = _resolution;
       try {
         final settings = await store.read(_extendSettings);
         _customExtendSize = DisplaySize.parse(settings['customSize']);
@@ -150,6 +155,7 @@ class HostService extends ChangeNotifier {
         } on FileSystemException {
           _extendQuality = StreamResolution.p1080;
         }
+        _savedExtendQuality = _extendQuality;
       }
       addresses = loopbackOnly
           ? [InternetAddress.loopbackIPv4.address]
@@ -262,6 +268,7 @@ class HostService extends ChangeNotifier {
         await store.write(_extendQualitySettings, {
           'resolution': quality.lines,
         });
+        _savedExtendQuality = quality;
         _extendQualityUnsaved = false;
       } catch (_) {
         _extendQualityUnsaved = true;
@@ -303,6 +310,7 @@ class HostService extends ChangeNotifier {
       _resolution = resolution;
       try {
         await store.write(_hostSettings, {'resolution': resolution.lines});
+        _savedResolution = resolution;
         _resolutionUnsaved = false;
       } catch (_) {
         _resolutionUnsaved = true;

@@ -127,41 +127,70 @@ ThemeData aeduxTheme() {
   );
   final theme = ThemeData(
     colorScheme: colors,
+    fontFamily: 'IBM Plex Sans',
     scaffoldBackgroundColor: cloudWhite,
     visualDensity: VisualDensity.standard,
     extensions: const [CloudSurfaces()],
   );
-  return theme.copyWith(
-    textTheme: theme.textTheme
-        .apply(displayColor: colors.onSurface, bodyColor: colors.onSurface)
-        .merge(
-          const TextTheme(
-            headlineLarge: TextStyle(fontSize: 36, height: 44 / 36),
-            headlineMedium: TextStyle(fontSize: 28, height: 36 / 28),
-            titleLarge: TextStyle(
-              fontSize: 20,
-              height: 28 / 20,
-              fontWeight: FontWeight.w500,
-            ),
-            titleMedium: TextStyle(
-              fontSize: 16,
-              height: 24 / 16,
-              fontWeight: FontWeight.w500,
-            ),
-            bodyLarge: TextStyle(fontSize: 16, height: 24 / 16),
-            bodyMedium: TextStyle(fontSize: 16, height: 24 / 16),
-            bodySmall: TextStyle(
-              fontSize: 13,
-              height: 18 / 13,
-              color: graphite,
-            ),
-            labelLarge: TextStyle(
-              fontSize: 14,
-              height: 20 / 14,
-              fontWeight: FontWeight.w500,
-            ),
+  const headingWeight = FontWeight.w500;
+  const labelWeight = FontWeight.w400;
+
+  final textTheme = theme.textTheme
+      .apply(displayColor: colors.onSurface, bodyColor: colors.onSurface)
+      .merge(
+        const TextTheme(
+          displayLarge: TextStyle(fontWeight: headingWeight),
+          displayMedium: TextStyle(fontWeight: headingWeight),
+          displaySmall: TextStyle(fontWeight: headingWeight),
+          headlineLarge: TextStyle(
+            fontSize: 36,
+            height: 44 / 36,
+            fontWeight: headingWeight,
           ),
+          headlineMedium: TextStyle(
+            fontSize: 28,
+            height: 36 / 28,
+            fontWeight: headingWeight,
+          ),
+          headlineSmall: TextStyle(fontWeight: headingWeight),
+          titleLarge: TextStyle(
+            fontSize: 20,
+            height: 28 / 20,
+            fontWeight: headingWeight,
+          ),
+          titleMedium: TextStyle(
+            fontSize: 16,
+            height: 24 / 16,
+            fontWeight: labelWeight,
+          ),
+          titleSmall: TextStyle(fontWeight: labelWeight),
+          bodyLarge: TextStyle(
+            fontSize: 16,
+            height: 24 / 16,
+            fontWeight: labelWeight,
+          ),
+          bodyMedium: TextStyle(
+            fontSize: 16,
+            height: 24 / 16,
+            fontWeight: labelWeight,
+          ),
+          bodySmall: TextStyle(
+            fontSize: 13,
+            height: 18 / 13,
+            fontWeight: labelWeight,
+            color: graphite,
+          ),
+          labelLarge: TextStyle(
+            fontSize: 14,
+            height: 20 / 14,
+            fontWeight: labelWeight,
+          ),
+          labelMedium: TextStyle(fontWeight: labelWeight),
+          labelSmall: TextStyle(fontWeight: labelWeight),
         ),
+      );
+  return theme.copyWith(
+    textTheme: textTheme,
     appBarTheme: const AppBarThemeData(
       backgroundColor: cloudWhite,
       foregroundColor: charcoal,
@@ -173,11 +202,7 @@ ThemeData aeduxTheme() {
       backgroundColor: colors.surface,
       elevation: 0,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      titleTextStyle: const TextStyle(
-        color: charcoal,
-        fontSize: 28,
-        height: 36 / 28,
-      ),
+      titleTextStyle: textTheme.headlineMedium,
     ),
     dividerTheme: const DividerThemeData(color: silver, space: 1),
     inputDecorationTheme: InputDecorationThemeData(

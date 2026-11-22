@@ -26,6 +26,25 @@ class ReceiverSavedHosts {
     _known[pin] = host;
   }
 
+  PairedHost rememberPairing(PairedHost approved) {
+    final endpoint = approved.host;
+    final previous = _known[endpoint.pin];
+    final alternate = previous?.addressFor(
+      endpoint.transport == LinkTransport.usb
+          ? LinkTransport.lan
+          : LinkTransport.usb,
+    );
+    final host = PairedHost(
+      endpoint,
+      approved.name,
+      approved.token,
+      alternate: alternate,
+      nickname: previous?.nickname,
+    );
+    remember(host);
+    return host;
+  }
+
   void remove(String pin) {
     if (_known.remove(pin) != null && _nearby.containsKey(pin)) {
       _unpairedNearby = null;
@@ -60,14 +79,38 @@ class ReceiverSavedHosts {
     return changed;
   }
 
-  Future<void> save() {
-    final next = _write
-        .catchError((Object _) {})
-        .then(
-          (_) => store.write('hosts', {
-            for (final entry in _known.entries) entry.key: entry.value.toJson(),
-          }),
-        );
-    return _write = next;
+  Future<void> setNickname(String pin, String value) => _enqueueWrite(() async {
+    final current = _known[pin];
+    if (current == null) {
+      throw const LinkException('Computer is no longer paired.');
+    }
+    final updated = current.withNickname(value);
+    if (updated.nickname == current.nickname) return;
+
+    try {
+      await _writeHosts(replacement: updated);
+    } catch (_) {
+      throw const LinkException('Could not save the nickname.');
+    }
+
+    // Discovery may refresh the address while the write is in flight.
+    if (_known[pin] case final latest?) {
+      remember(latest.withNickname(updated.nickname));
+    }
+  });
+
+  Future<void> save() => _enqueueWrite(() => _writeHosts());
+
+  Future<void> _enqueueWrite(Future<void> Function() write) {
+    return _write = _write.catchError((Object _) {}).then((_) => write());
   }
+
+  Future<void> _writeHosts({PairedHost? replacement}) => store.write('hosts', {
+    for (final entry in _known.entries)
+      entry.key:
+          (replacement != null && replacement.host.pin == entry.key
+                  ? replacement
+                  : entry.value)
+              .toJson(),
+  });
 }

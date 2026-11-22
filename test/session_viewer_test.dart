@@ -30,7 +30,11 @@ void main() {
     ('wide', const Size(1040, 620)),
   ]) {
     for (final (state, status, action) in [
-      (ReceiverState.connected, 'Connected to Studio Mac', 'Show session controls'),
+      (
+        ReceiverState.connected,
+        'Connected to Studio Mac',
+        'Show session controls',
+      ),
       (ReceiverState.reconnecting, 'Reconnecting…', 'Disconnect'),
       (ReceiverState.failed, 'Connection lost', 'Retry'),
     ]) {
@@ -57,11 +61,15 @@ void main() {
             expect(find.byTooltip(action), findsOneWidget);
           } else {
             expect(find.text(status), findsOneWidget);
-            expect(find.textContaining('Mirrored desktop · Wi-Fi'), findsOneWidget);
+            expect(
+              find.textContaining('Mirrored desktop · Wi-Fi'),
+              findsOneWidget,
+            );
             expect(find.bySemanticsLabel(action), findsOneWidget);
           }
           final liveRegions = find.byWidgetPredicate(
-            (widget) => widget is Semantics && widget.properties.liveRegion == true,
+            (widget) =>
+                widget is Semantics && widget.properties.liveRegion == true,
           );
           expect(liveRegions, findsOneWidget);
           if (state == ReceiverState.reconnecting) {
@@ -74,15 +82,23 @@ void main() {
 
           if (_previewDirectory.isNotEmpty) {
             await tester.runAsync(() async {
-              final boundary = preview.currentContext!.findRenderObject()!
-                  as RenderRepaintBoundary;
+              final boundary =
+                  preview.currentContext!.findRenderObject()!
+                      as RenderRepaintBoundary;
               final image = await boundary.toImage();
               try {
-                final data = (await image.toByteData(format: ui.ImageByteFormat.png))!;
-                final file = File('$_previewDirectory/$label-${state.name}.png');
+                final data = (await image.toByteData(
+                  format: ui.ImageByteFormat.png,
+                ))!;
+                final file = File(
+                  '$_previewDirectory/$label-${state.name}.png',
+                );
                 await file.parent.create(recursive: true);
                 await file.writeAsBytes(
-                  data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+                  data.buffer.asUint8List(
+                    data.offsetInBytes,
+                    data.lengthInBytes,
+                  ),
                 );
               } finally {
                 image.dispose();
@@ -96,7 +112,9 @@ void main() {
     }
   }
 
-  testWidgets('Retry and disconnect support touch and ordered keyboard focus', (tester) async {
+  testWidgets('Retry and disconnect support touch and ordered keyboard focus', (
+    tester,
+  ) async {
     const size = Size(1040, 620);
     await tester.binding.setSurfaceSize(size);
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -147,7 +165,9 @@ void main() {
     expect(disconnects, 2);
   });
 
-  testWidgets('Panel toggle docks at edges and preserves the stream', (tester) async {
+  testWidgets('Panel toggle docks at edges and preserves the stream', (
+    tester,
+  ) async {
     const size = Size(1040, 620);
     await tester.binding.setSurfaceSize(size);
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -182,13 +202,21 @@ void main() {
     expect(find.text('Disconnect'), findsNothing);
     expect(tester.element(video), same(stream));
 
-    await tester.timedDrag(show, const Offset(-980, 255), const Duration(seconds: 1));
+    await tester.timedDrag(
+      show,
+      const Offset(-980, 255),
+      const Duration(seconds: 1),
+    );
     await tester.pumpAndSettle();
     expect(tester.getCenter(show).dx, closeTo(44, 1));
     final dockHeight = tester.getCenter(show).dy;
     expect(close, findsNothing);
 
-    await tester.timedDrag(show, const Offset(330, 0), const Duration(seconds: 1));
+    await tester.timedDrag(
+      show,
+      const Offset(330, 0),
+      const Duration(seconds: 1),
+    );
     await tester.pumpAndSettle();
     expect(tester.getCenter(show).dx, closeTo(44, 1));
 
@@ -208,12 +236,17 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Viewer retains the stream widget when a hinge forces reflow', (tester) async {
+  testWidgets('Viewer retains the stream widget when a hinge forces reflow', (
+    tester,
+  ) async {
     var size = const Size(1040, 620);
     await tester.binding.setSurfaceSize(size);
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    Future<void> pump({List<ui.DisplayFeature> features = const [], double scale = 1}) async {
+    Future<void> pump({
+      List<ui.DisplayFeature> features = const [],
+      double scale = 1,
+    }) async {
       await tester.pumpWidget(
         _fixture(
           size: size,
@@ -236,7 +269,8 @@ void main() {
     await tester.drag(toggle, const Offset(-850, 200));
     await tester.pump();
     expect(tester.getCenter(toggle).dx, closeTo(44, 1));
-    final originalHeight = (tester.getCenter(toggle).dy - 44) / (size.height - 88);
+    final originalHeight =
+        (tester.getCenter(toggle).dy - 44) / (size.height - 88);
     size = const Size(820, 360);
     await tester.binding.setSurfaceSize(size);
     await pump(
@@ -262,7 +296,10 @@ void main() {
     await tester.scrollUntilVisible(disconnect, 80, scrollable: panelScroll);
     await tester.pumpAndSettle();
     expect(disconnect.hitTestable(), findsOneWidget);
-    expect(tester.widget<FilledButton>(disconnect).style!.animationDuration, Duration.zero);
+    expect(
+      tester.widget<FilledButton>(disconnect).style!.animationDuration,
+      Duration.zero,
+    );
     final close = find.byTooltip('Close session controls');
     await tester.scrollUntilVisible(close, -80, scrollable: panelScroll);
     await tester.pumpAndSettle();
@@ -273,18 +310,87 @@ void main() {
     await pump();
     expect(tester.element(video), same(element));
     expect(tester.getCenter(toggle).dx, closeTo(44, 1));
-    expect(tester.getCenter(toggle).dy, closeTo(44 + originalHeight * (size.height - 88), 1));
+    expect(
+      tester.getCenter(toggle).dy,
+      closeTo(44 + originalHeight * (size.height - 88), 1),
+    );
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'Viewer allocates the stage outside controls at every breakpoint',
+    (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final stage = find.byKey(_videoKey);
+      final controls = find.byType(ListView);
+      var updateAddress = 0;
+      Element? stream;
+      for (final (size, scale, wide) in [
+        (const Size(839, 280), 1.0, false),
+        (const Size(840, 279), 1.0, false),
+        (const Size(840, 280), 1.3, true),
+        (const Size(840, 280), 1.31, false),
+        (const Size(310, 620), 2.0, false),
+      ]) {
+        await tester.binding.setSurfaceSize(size);
+        await tester.pumpWidget(
+          _fixture(
+            size: size,
+            state: ReceiverState.reconnecting,
+            device: 'Studio workstation with a long device name',
+            scale: scale,
+            transport: LinkTransport.usb,
+            onUpdateUsbAddress: () => updateAddress++,
+            onRetry: () {},
+            onDisconnect: () {},
+          ),
+        );
+        await tester.pumpAndSettle();
+        stream ??= tester.element(stage);
+        expect(tester.element(stage), same(stream));
+        expect(
+          tester.getRect(stage).overlaps(tester.getRect(controls)),
+          isFalse,
+        );
+        if (wide) {
+          expect(tester.getSize(controls).width, 328);
+          expect(tester.getTopRight(stage).dx, tester.getTopLeft(controls).dx);
+        } else {
+          expect(
+            tester.getBottomLeft(stage).dy,
+            tester.getTopLeft(controls).dy,
+          );
+        }
+        expect(find.text('Reconnect the USB cable.'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+      final address = find.widgetWithText(CloudButton, 'Update USB address');
+      final scroll = find.descendant(
+        of: controls,
+        matching: find.byType(Scrollable),
+      );
+      await tester.scrollUntilVisible(address, 80, scrollable: scroll);
+      await tester.pumpAndSettle();
+      await tester.tap(address);
+      expect(
+        tester.widget<CloudButton>(address).variant,
+        CloudButtonVariant.viewer,
+      );
+      expect(updateAddress, 1);
+    },
+  );
+
   for (final size in [const Size(390, 780), const Size(1040, 620)]) {
-    testWidgets('Viewer window flags and recovery controls at $size', (tester) async {
+    testWidgets('Viewer window flags and recovery controls at $size', (
+      tester,
+    ) async {
       await tester.binding.setSurfaceSize(size);
       addTearDown(() => tester.binding.setSurfaceSize(null));
       const channel = MethodChannel('aedux/viewer_window');
       final calls = <Object?>[];
       final keepScreenOnCalls = <Object?>[];
-      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(channel, (call) async {
         switch (call.method) {
           case 'setImmersive':
@@ -299,12 +405,14 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
       Future<void> render(ReceiverState state) async {
-        await tester.pumpWidget(_fixture(
-          size: size,
-          state: state,
-          onRetry: () {},
-          onDisconnect: () {},
-        ));
+        await tester.pumpWidget(
+          _fixture(
+            size: size,
+            state: state,
+            onRetry: () {},
+            onDisconnect: () {},
+          ),
+        );
         await tester.pumpAndSettle();
       }
 
@@ -392,6 +500,8 @@ Widget _fixture({
   List<ui.DisplayFeature> displayFeatures = const [],
   double scale = 1,
   bool reduceMotion = false,
+  LinkTransport transport = LinkTransport.lan,
+  VoidCallback? onUpdateUsbAddress,
 }) {
   final theme = aeduxTheme();
   return MaterialApp(
@@ -414,6 +524,8 @@ Widget _fixture({
           device: device,
           mode: DisplayMode.mirror,
           state: state,
+          transport: transport,
+          onUpdateUsbAddress: onUpdateUsbAddress,
           onRetry: onRetry,
           onDisconnect: onDisconnect,
           stream: const _SyntheticDesktop(key: _videoKey),
@@ -447,11 +559,17 @@ class _SyntheticDesktop extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Notes', style: TextStyle(color: charcoal, fontSize: 22)),
+                    Text(
+                      'Notes',
+                      style: TextStyle(color: charcoal, fontSize: 22),
+                    ),
                     SizedBox(height: 12),
                     Divider(),
                     SizedBox(height: 18),
-                    Text('Workspace', style: TextStyle(color: charcoal, fontSize: 38)),
+                    Text(
+                      'Workspace',
+                      style: TextStyle(color: charcoal, fontSize: 38),
+                    ),
                     SizedBox(height: 20),
                     SizedBox(width: 270, child: Divider()),
                     SizedBox(height: 14),

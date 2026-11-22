@@ -44,7 +44,7 @@ class _ViewerState extends State<Viewer> {
   _ViewerData _read() {
     final receiver = widget.receiver;
     return (
-      device: receiver.selected?.name ?? 'Computer',
+      device: receiver.selected?.displayName ?? 'Computer',
       mode: receiver.mode,
       state: receiver.state,
       transport: receiver.transport,
@@ -236,6 +236,10 @@ class _SessionViewerState extends State<SessionViewer> {
       ReceiverState.failed => ('Connection lost', Icons.warning_amber_outlined),
     };
     final failed = widget.state == ReceiverState.failed;
+    final updatingUsb =
+        widget.transport == LinkTransport.usb &&
+        widget.state == ReceiverState.reconnecting &&
+        widget.onUpdateUsbAddress != null;
     final secondary = Theme.of(context).textTheme.bodySmall
         ?.copyWith(color: surfaces.viewerSecondary);
     final content = widget.mode == DisplayMode.extend
@@ -248,12 +252,9 @@ class _SessionViewerState extends State<SessionViewer> {
       ReceiverState.connecting => 'Opening the display…',
       ReceiverState.reconnecting =>
         widget.transport == LinkTransport.usb
-            ? 'Reconnect the USB cable to restore the stream.'
+            ? 'Reconnect the USB cable.'
             : 'Trying to restore the stream',
-      ReceiverState.failed =>
-        widget.error == null || widget.error == 'Connection lost.'
-            ? 'Could not restore screen sharing. Try reconnecting.'
-            : widget.error,
+      ReceiverState.failed => null,
       ReceiverState.idle => 'Screen sharing ended.',
       ReceiverState.connected =>
         widget.stream == null ? 'Waiting for video…' : null,
@@ -263,7 +264,15 @@ class _SessionViewerState extends State<SessionViewer> {
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: 4,
       children: [
-        StatusText(status, icon: icon, color: Colors.white),
+        ExcludeSemantics(
+          child: StatusText(
+            status,
+            icon: icon,
+            color: Colors.white,
+            live: false,
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+        ),
         Text(metadata, style: secondary),
       ],
     );
@@ -278,7 +287,11 @@ class _SessionViewerState extends State<SessionViewer> {
           fit: StackFit.expand,
           children: [
             if (widget.stream case final stream?)
-              ExcludeSemantics(excluding: stageMessage != null, child: stream),
+              ExcludeSemantics(
+                excluding: stageMessage != null || failed,
+                child: stream,
+              ),
+            if (failed) ColoredBox(color: surfaces.viewerStage),
             if (stageMessage != null)
               ColoredBox(
                 color: surfaces.viewerStage,
@@ -306,6 +319,10 @@ class _SessionViewerState extends State<SessionViewer> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: 8,
         children: [
+          if (failed &&
+              widget.error != null &&
+              widget.error != 'Connection lost.')
+            Text(widget.error!, style: secondary),
           if (failed)
             CloudButton(
               key: const ValueKey('retry-session'),
@@ -314,26 +331,21 @@ class _SessionViewerState extends State<SessionViewer> {
               onPressed: widget.onRetry,
               child: const Text('Retry'),
             ),
-          if (failed) const Divider(),
-          if (widget.transport == LinkTransport.usb &&
-              widget.state == ReceiverState.reconnecting &&
-              widget.onUpdateUsbAddress != null)
+          if (updatingUsb)
             CloudButton(
-              variant: CloudButtonVariant.viewerSecondary,
+              variant: CloudButtonVariant.viewer,
               onPressed: widget.onUpdateUsbAddress,
               child: const Text('Update USB address'),
             ),
           CloudButton(
             key: const ValueKey('end-session'),
-            variant: failed
+            variant: failed || updatingUsb
                 ? CloudButtonVariant.viewerSecondary
                 : CloudButtonVariant.viewer,
             focusNode: _endFocus,
             onPressed: widget.onDisconnect,
             child: Text(failed ? 'Choose another device' : 'Disconnect'),
           ),
-          if (!failed)
-            Text('Ends screen sharing on this device.', style: secondary),
         ],
       ),
     );
@@ -354,7 +366,7 @@ class _SessionViewerState extends State<SessionViewer> {
               onClosePanel: () => _setPanelVisible(false),
               openPanelFocus: _openPanelFocus,
               closePanelFocus: _closePanelFocus,
-              collapsedStatus: status,
+              status: status,
               panelDock: _panelDock,
               onPanelDocked: (dock) => _panelDock = dock,
             ),

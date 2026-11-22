@@ -34,7 +34,10 @@ class CloudButton extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             mainAxisAlignment: MainAxisAlignment.center,
             spacing: 8,
-            children: [ExcludeSemantics(child: icon!), Flexible(child: child)],
+            children: [
+              ExcludeSemantics(child: icon!),
+              Flexible(child: child),
+            ],
           );
     return FocusRing(
       color: isViewerButton(variant) ? Colors.white : charcoal,
@@ -53,6 +56,40 @@ class CloudButton extends StatelessWidget {
             ),
     );
   }
+}
+
+class CloudIconButton extends StatelessWidget {
+  const CloudIconButton({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.onPressed,
+    this.focusNode,
+    this.dark = false,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback? onPressed;
+  final FocusNode? focusNode;
+  final bool dark;
+
+  @override
+  Widget build(BuildContext context) => FocusRing(
+    color: dark ? Colors.white : charcoal,
+    child: IconButton(
+      focusNode: focusNode,
+      tooltip: label,
+      onPressed: onPressed,
+      style: IconButton.styleFrom(
+        foregroundColor: dark ? Colors.white : charcoal,
+        minimumSize: const Size.square(48),
+        iconSize: 18,
+        visualDensity: VisualDensity.standard,
+      ),
+      icon: Icon(icon),
+    ),
+  );
 }
 
 class SetupPage extends StatelessWidget {
@@ -97,9 +134,7 @@ class SetupPage extends StatelessWidget {
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             slivers: [
               SliverPadding(
-                padding: EdgeInsets.fromLTRB(
-                  desktop ? 32 : 20, 24, desktop ? 32 : 20, 24,
-                ),
+                padding: EdgeInsets.fromLTRB(24, desktop ? 32 : 24, 24, 24),
                 sliver: SliverList(
                   delegate: SliverChildListDelegate([
                     if (title case final heading?) ...[
@@ -114,7 +149,7 @@ class SetupPage extends StatelessWidget {
                 SliverFillRemaining(
                   hasScrollBody: false,
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.end,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -133,6 +168,13 @@ class SetupPage extends StatelessWidget {
 
 AppBar setupAppBar(BuildContext context, {bool desktop = false}) => AppBar(
   backgroundColor: desktop ? Theme.of(context).colorScheme.surface : null,
+  leading: ModalRoute.of(context)?.canPop == true
+      ? CloudIconButton(
+          label: 'Back',
+          icon: Icons.arrow_back,
+          onPressed: () => Navigator.maybePop(context),
+        )
+      : null,
   title: Row(
     children: [
       if (ModalRoute.of(context)?.canPop != true) ...[
@@ -161,8 +203,35 @@ class ScreenTitle extends StatelessWidget {
     final type = Theme.of(context).textTheme;
     return Semantics(
       header: true,
-      child: Text(text, style: desktop ? type.headlineLarge : type.headlineMedium),
+      child: Text(
+        text,
+        style: desktop ? type.headlineLarge : type.headlineMedium,
+      ),
     );
+  }
+}
+
+class SectionHeading extends StatelessWidget {
+  const SectionHeading(this.text, {super.key, this.action});
+
+  final String text;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = Semantics(
+      header: true,
+      child: Text(text, style: Theme.of(context).textTheme.titleLarge),
+    );
+    return action == null
+        ? title
+        : Row(
+            spacing: 8,
+            children: [
+              Expanded(child: title),
+              action!,
+            ],
+          );
   }
 }
 
@@ -180,15 +249,24 @@ class CloudPanel extends StatelessWidget {
 }
 
 class StatusText extends StatelessWidget {
-  const StatusText(this.text, {super.key, this.icon, this.color});
+  const StatusText(
+    this.text, {
+    super.key,
+    this.icon,
+    this.color,
+    this.live = true,
+    this.style,
+  });
 
   final String text;
   final IconData? icon;
   final Color? color;
+  final bool live;
+  final TextStyle? style;
 
   @override
   Widget build(BuildContext context) => Semantics(
-    liveRegion: true,
+    liveRegion: live,
     child: Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
@@ -201,9 +279,8 @@ class StatusText extends StatelessWidget {
           Flexible(
             child: Text(
               text,
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                color: color,
-              ),
+              style: (style ?? Theme.of(context).textTheme.titleMedium)
+                  ?.copyWith(color: color),
             ),
           ),
         ],
@@ -232,14 +309,14 @@ class StatusPanel extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         StatusText(title, icon: icon),
-        if (detail case final text?) Text(
-          text,
-          style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
-        ),
-        if (action case final button?) ...[
-          const SizedBox(height: 8),
-          button,
-        ],
+        if (detail case final text?)
+          Text(
+            text,
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        if (action case final button?) ...[const SizedBox(height: 8), button],
       ],
     ),
   );
@@ -323,6 +400,67 @@ class _FocusRingState extends State<FocusRing> {
   );
 }
 
+class KeepFocusVisible extends StatefulWidget {
+  const KeepFocusVisible({
+    super.key,
+    required this.constraints,
+    required this.child,
+    this.layout,
+  });
+
+  final BoxConstraints constraints;
+  final Widget child;
+  final Object? layout;
+
+  @override
+  State<KeepFocusVisible> createState() => _KeepFocusVisibleState();
+}
+
+class _KeepFocusVisibleState extends State<KeepFocusVisible> {
+  @override
+  void didUpdateWidget(KeepFocusVisible oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.constraints == widget.constraints &&
+        oldWidget.layout == widget.layout) {
+      return;
+    }
+    final focus = FocusManager.instance.primaryFocus;
+    final focusedContext = focus?.context;
+    if (focusedContext == null || !focusedContext.mounted) return;
+    var inside = false;
+    focusedContext.visitAncestorElements((element) {
+      inside = element == context;
+      return !inside;
+    });
+    if (!inside) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final focused = focus?.context;
+      if (!mounted || focused == null || !focused.mounted) return;
+      var target = focused;
+      focused.visitAncestorElements((element) {
+        if (element == context) return false;
+        if (element.widget is FocusRing) {
+          target = element;
+          return false;
+        }
+        return true;
+      });
+      if (FocusManager.instance.primaryFocus != focus) focus?.requestFocus();
+      Scrollable.ensureVisible(
+        target,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      );
+      Scrollable.ensureVisible(
+        target,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 class DisplayModePicker extends StatelessWidget {
   const DisplayModePicker({
     super.key,
@@ -373,7 +511,9 @@ class DisplayModePicker extends StatelessWidget {
                       value: DisplayMode.extend,
                       label: const Text('Extend'),
                       enabled: canExtend,
-                      icon: canExtend ? null : const Icon(Icons.block, size: 18),
+                      icon: canExtend
+                          ? null
+                          : const Icon(Icons.block, size: 18),
                     ),
                     const ButtonSegment(
                       value: DisplayMode.mirror,
@@ -381,7 +521,8 @@ class DisplayModePicker extends StatelessWidget {
                     ),
                   ],
                   selected: {mode},
-                  onSelectionChanged: (selection) => onChanged(selection.single),
+                  onSelectionChanged: (selection) =>
+                      onChanged(selection.single),
                   style: SegmentedButton.styleFrom(
                     foregroundColor: charcoal,
                     selectedForegroundColor: charcoal,
@@ -393,7 +534,8 @@ class DisplayModePicker extends StatelessWidget {
                       borderRadius: BorderRadius.circular(8),
                     ),
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 12, vertical: 8,
+                      horizontal: 12,
+                      vertical: 8,
                     ),
                   ),
                 ),
@@ -402,14 +544,11 @@ class DisplayModePicker extends StatelessWidget {
           );
         },
       ),
-      Text(
-        !canExtend
-            ? 'Extend is unavailable on this computer.'
-            : mode == DisplayMode.extend
-            ? 'Use this phone as a separate screen.'
-            : 'Show the same content as the computer.',
-        style: Theme.of(context).textTheme.bodySmall,
-      ),
+      if (!canExtend)
+        Text(
+          'This computer supports Mirror only.',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
     ],
   );
 }
@@ -435,4 +574,5 @@ Future<bool> confirmForget(BuildContext context, String device) async =>
           ),
         ],
       ),
-    ) ?? false;
+    ) ??
+    false;

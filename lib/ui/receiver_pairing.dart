@@ -1,17 +1,26 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../session/local_link.dart';
+import '../session/receiver_controller.dart';
+import 'adaptive_form.dart';
 import 'shared.dart';
 
-typedef PairingDetails = ({PairInvite invite, String phoneName});
 typedef ScanResult = ({PairInvite? invite});
 
 class ReceiverPairingForm extends StatefulWidget {
-  const ReceiverPairingForm({super.key, this.invite, this.nearby});
+  const ReceiverPairingForm({
+    super.key,
+    this.nearby,
+    required this.onRequest,
+    required this.onCancel,
+  });
 
-  final PairInvite? invite;
   final DiscoveredHost? nearby;
+  final Future<PairingOutcome> Function(PairInvite) onRequest;
+  final VoidCallback onCancel;
 
   @override
   State<ReceiverPairingForm> createState() => _ReceiverPairingFormState();
@@ -22,153 +31,177 @@ class _ReceiverPairingFormState extends State<ReceiverPairingForm> {
     text: widget.nearby?.host.address,
   );
   final _code = TextEditingController();
-  final _name = TextEditingController(text: 'Android phone');
   LinkTransport _transport = LinkTransport.lan;
-  String? _nameError;
+  String? _addressError;
   String? _codeError;
+  String? _requestError;
+  bool _pending = false;
 
   @override
   void dispose() {
     _address.dispose();
     _code.dispose();
-    _name.dispose();
     super.dispose();
   }
 
-  void _submit() {
-    final phone = _name.text.trim();
-    setState(() {
-      _nameError = phone.isEmpty || phone.length > 80
-          ? 'Enter a phone name up to 80 characters.'
-          : null;
-      _codeError = null;
-    });
-    if (_nameError != null) return;
+  void _dismiss() {
+    if (_pending) widget.onCancel();
+    Navigator.pop(context);
+  }
 
+  Future<void> _submit() async {
+    if (_pending) return;
+    final address = _address.text.trim();
+    if (InternetAddress.tryParse(address)?.type != InternetAddressType.IPv4) {
+      setState(
+        () => _addressError = 'Enter the IPv4 address shown on the computer.',
+      );
+      return;
+    }
+    final PairInvite invitation;
     try {
-      final invitation =
-          widget.invite ?? PairInvite.fromManual(
-            _address.text, _code.text, transport: _transport,
-          );
+      invitation = PairInvite.fromManual(
+        address,
+        _code.text,
+        transport: _transport,
+      );
       if (widget.nearby case final nearby?) {
         if (!nearby.host.pin.startsWith(invitation.host.pin)) {
-          throw const LinkException('The code belongs to a different computer.');
+          throw const LinkException(
+            'The code belongs to a different computer.',
+          );
         }
       }
-      Navigator.pop<PairingDetails>(
-        context,
-        (invite: invitation, phoneName: phone),
-      );
     } on LinkException catch (failure) {
       setState(() => _codeError = failure.message);
+      return;
     }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _pending = true;
+      _addressError = null;
+      _codeError = null;
+      _requestError = null;
+    });
+    final outcome = await widget.onRequest(invitation);
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    if (outcome.approved) {
+      Navigator.pop(context);
+      return;
+    }
+    setState(() {
+      _pending = false;
+      final failure = outcome.failure;
+      if (failure is PairingCodeException) {
+        _codeError = failure.status == 403
+            ? 'Code invalid or expired. Check it or get a new one on the computer.'
+            : 'Code expired. Get a new one on the computer.';
+      } else {
+        _requestError = failure?.message;
+      }
+    });
   }
 
   @override
-  Widget build(BuildContext context) => SetupPage(
-    title: widget.invite == null ? 'Enter pairing code' : 'Pair this phone',
-    sections: [
-      Text(
-        widget.invite == null
-            ? 'Use the computer address and full pairing code shown in Aedux.'
-            : 'This is the name your computer will show when it asks for approval.',
-        style: const TextStyle(color: graphite),
-      ),
-      const SizedBox(height: 24),
-      if (widget.invite == null) ...[
-        if (widget.nearby == null)
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Use USB tethering'),
-            value: _transport == LinkTransport.usb,
-            onChanged: (enabled) => setState(() {
-              _transport = enabled == true ? LinkTransport.usb : LinkTransport.lan;
-            }),
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_pending,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop && _pending) _dismiss();
+    },
+    child: AdaptiveForm(
+      title: _pending ? 'Approve on your computer' : 'Enter pairing code',
+      onDismiss: _dismiss,
+      children: [
+        Visibility(
+          visible: !_pending,
+          maintainState: true,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 24,
+            children: [
+              if (widget.nearby == null)
+                FocusRing(
+                  child: CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Use USB tethering'),
+                    value: _transport == LinkTransport.usb,
+                    onChanged: (enabled) => setState(() {
+                      _transport = enabled == true
+                          ? LinkTransport.usb
+                          : LinkTransport.lan;
+                    }),
+                  ),
+                ),
+              FormFieldInput(
+                controller: _address,
+                label: 'Computer address',
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                error: _addressError,
+                onChanged: (_) {
+                  if (_addressError != null) {
+                    setState(() => _addressError = null);
+                  }
+                },
+              ),
+              FormFieldInput(
+                controller: _code,
+                label: 'Full pairing code',
+                capitalization: TextCapitalization.characters,
+                error: _codeError,
+                onChanged: (_) {
+                  if (_codeError != null) setState(() => _codeError = null);
+                },
+                onSubmit: _submit,
+              ),
+              if (_requestError case final error?)
+                StatusText(error, icon: Icons.warning_amber_outlined),
+              CloudButton(
+                onPressed: _submit,
+                child: const Text('Request pairing'),
+              ),
+            ],
           ),
-        _PairingField(
-          controller: _address,
-          label: 'Computer address',
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
         ),
-        const SizedBox(height: 16),
-        _PairingField(
-          controller: _code,
-          label: 'Pairing code',
-          isCode: true,
-          error: _codeError,
-        ),
-        const SizedBox(height: 16),
+        if (_pending)
+          PairingApprovalStatus(
+            computer: widget.nearby?.name,
+            onCancel: _dismiss,
+          ),
       ],
-      _PairingField(
-        controller: _name,
-        label: 'Phone name',
-        error: _nameError,
-        onSubmit: _submit,
-      ),
-    ],
-    actions: [
-      CloudButton(onPressed: _submit, child: const Text('Request pairing')),
-    ],
+    ),
   );
 }
 
-class _PairingField extends StatelessWidget {
-  const _PairingField({
-    required this.controller,
-    required this.label,
-    this.keyboardType,
-    this.isCode = false,
-    this.error,
-    this.onSubmit,
+class PairingApprovalStatus extends StatelessWidget {
+  const PairingApprovalStatus({
+    super.key,
+    this.computer,
+    required this.onCancel,
   });
 
-  final TextEditingController controller;
-  final String label;
-  final TextInputType? keyboardType;
-  final bool isCode;
-  final String? error;
-  final VoidCallback? onSubmit;
+  final String? computer;
+  final VoidCallback onCancel;
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final errorText = error;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 4,
-      children: [
-        ExcludeSemantics(child: Text(label, style: theme.textTheme.labelLarge)),
-        FocusRing(
-          radius: 8,
-          child: Semantics(
-            label: label,
-            child: TextField(
-              controller: controller,
-              keyboardType: keyboardType,
-              autocorrect: !isCode,
-              textCapitalization: isCode
-                  ? TextCapitalization.characters
-                  : TextCapitalization.none,
-              textInputAction:
-                  onSubmit == null ? TextInputAction.next : TextInputAction.done,
-              onSubmitted: onSubmit == null ? null : (_) => onSubmit!(),
-              style: isCode
-                  ? theme.textTheme.bodyLarge?.copyWith(letterSpacing: 1)
-                  : null,
-              decoration: InputDecoration(
-                enabledBorder:
-                    errorText == null ? null : theme.inputDecorationTheme.errorBorder,
-                focusedBorder:
-                    errorText == null ? null : theme.inputDecorationTheme.focusedErrorBorder,
-              ),
-            ),
-          ),
-        ),
-        if (errorText != null)
-          StatusText(errorText, icon: Icons.warning_amber_outlined, color: graphite),
-      ],
-    );
-  }
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    spacing: 24,
+    children: [
+      StatusText(
+        computer == null
+            ? 'Choose Approve in Aedux.'
+            : 'On $computer, choose Approve.',
+        icon: Icons.sync,
+      ),
+      CloudButton(
+        variant: CloudButtonVariant.secondary,
+        onPressed: onCancel,
+        child: const Text('Cancel'),
+      ),
+    ],
+  );
 }
 
 class PairingScanner extends StatefulWidget {
@@ -183,7 +216,9 @@ class _PairingScannerState extends State<PairingScanner> {
   bool _finished = false;
 
   void _detect(BarcodeCapture capture) {
-    if (_finished || !mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    if (_finished || !mounted || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     final raw = capture.barcodes.firstOrNull?.rawValue;
     if (raw == null) return;
     try {
@@ -200,7 +235,7 @@ class _PairingScannerState extends State<PairingScanner> {
     title: 'Scan pairing code',
     sections: [
       const Text(
-        'Point your camera at the QR code shown in Aedux on your computer.',
+        'Scan the code on your computer.',
         style: TextStyle(color: graphite),
       ),
       const SizedBox(height: 24),
@@ -230,11 +265,12 @@ class _PairingScannerState extends State<PairingScanner> {
                 child: Center(
                   child: SingleChildScrollView(
                     child: StatusPanel(
-                      title: error.errorCode == MobileScannerErrorCode.permissionDenied
+                      title:
+                          error.errorCode ==
+                              MobileScannerErrorCode.permissionDenied
                           ? 'Camera access is off'
                           : 'Camera unavailable',
                       icon: Icons.no_photography_outlined,
-                      detail: 'Enter the pairing code to pair without the camera.',
                     ),
                   ),
                 ),

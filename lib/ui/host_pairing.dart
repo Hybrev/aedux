@@ -4,11 +4,14 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../session/host_service.dart';
 import '../session/local_link.dart';
+import 'adaptive_form.dart';
 import 'shared.dart';
 
 class HostPairingDialog extends StatefulWidget {
   const HostPairingDialog({
-    super.key, required this.host, this.transport = LinkTransport.lan,
+    super.key,
+    required this.host,
+    this.transport = LinkTransport.lan,
   });
 
   final HostService host;
@@ -29,11 +32,15 @@ class _HostPairingDialogState extends State<HostPairingDialog> {
   @override
   void initState() {
     super.initState();
-    _hadCode = widget.host.pairing != null || widget.host.invite(
-      widget.transport == LinkTransport.usb
-          ? widget.host.usb.address : widget.host.addresses.firstOrNull,
-      transport: widget.transport,
-    ) != null;
+    _hadCode =
+        widget.host.pairing != null ||
+        widget.host.invite(
+              widget.transport == LinkTransport.usb
+                  ? widget.host.usb.address
+                  : widget.host.addresses.firstOrNull,
+              transport: widget.transport,
+            ) !=
+            null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !_hadCode && widget.host.pairing == null) _generate();
     });
@@ -70,7 +77,9 @@ class _HostPairingDialogState extends State<HostPairingDialog> {
       final wired = widget.transport == LinkTransport.usb;
       final address = wired
           ? host.usb.address
-          : (host.addresses.contains(_address) ? _address : host.addresses.firstOrNull);
+          : (host.addresses.contains(_address)
+                ? _address
+                : host.addresses.firstOrNull);
       final invite = host.invite(address, transport: widget.transport);
       final request = host.pairing;
       final awaitingApproval =
@@ -114,9 +123,13 @@ class _HostPairingDialogState extends State<HostPairingDialog> {
                 ),
               ),
             ),
-          _PairingCode(invite: invite, manual: _manual),
+          _PairingCode(
+            invite: invite,
+            manual: _manual,
+            showAddress: wired || host.addresses.length == 1,
+          ),
           if (wired && _manual)
-            const Text('On the phone, select USB tethering when entering the code.'),
+            const Text('On your phone, select Use USB tethering.'),
           CloudButton(
             variant: CloudButtonVariant.secondary,
             onPressed: () => setState(() => _manual = !_manual),
@@ -127,143 +140,114 @@ class _HostPairingDialogState extends State<HostPairingDialog> {
         else if (_result case final result?)
           StatusText(result, icon: Icons.info_outline)
         else if (_hadCode && host.error == null && _generationError == null)
-          const StatusText('Pairing code expired', icon: Icons.timer_off_outlined),
+          const StatusText(
+            'Pairing code expired',
+            icon: Icons.timer_off_outlined,
+          ),
         if ((_generationError ?? host.error) case final error?)
           StatusText(error, icon: Icons.error_outline),
       ];
-      final actions = <Widget>[
-        CloudButton(
-          variant: CloudButtonVariant.text,
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Close'),
-        ),
-        if (!awaitingApproval && invite == null && !_generating)
-          CloudButton(
-            variant: CloudButtonVariant.secondary,
-            onPressed: _generate,
-            child: const Text('Generate a new code'),
-          ),
-      ];
-      return Dialog(
-        constraints: const BoxConstraints(maxWidth: 520),
-        child: SizedBox(
-          width: 520,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Semantics(
-                  container: true,
-                  header: true,
-                  namesRoute: true,
-                  child: Text(
-                    title,
-                    style: Theme.of(context).textTheme.headlineMedium,
+      return AdaptiveForm(
+        title: title,
+        announceTitle: awaitingApproval,
+        children: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 16,
+            children: [
+              ...content,
+              if (!awaitingApproval && invite == null && !_generating)
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: CloudButton(
+                    onPressed: _generate,
+                    child: const Text('Generate a new code'),
                   ),
                 ),
-                const SizedBox(height: 16),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  spacing: 12,
-                  children: content,
-                ),
-                const SizedBox(height: 16),
-                Wrap(
-                  alignment: WrapAlignment.end,
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: actions,
-                ),
-              ],
-            ),
+            ],
           ),
-        ),
+        ],
       );
     },
   );
 }
 
 class _PairingCode extends StatelessWidget {
-  const _PairingCode({required this.invite, required this.manual});
+  const _PairingCode({
+    required this.invite,
+    required this.manual,
+    required this.showAddress,
+  });
 
   final PairInvite invite;
   final bool manual;
+  final bool showAddress;
 
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
-    spacing: 12,
+    spacing: 16,
     children: [
-      Text(
-        manual
-            ? 'Enter this address and full pairing code in Aedux on your phone.'
-            : 'Scan this code in Aedux on your phone, then approve the request here.',
-      ),
       if (manual) ...[
-        SelectableText('Computer address: ${invite.host.address}'),
+        if (showAddress)
+          SelectableText('Computer address: ${invite.host.address}'),
         DecoratedBox(
           decoration: BoxDecoration(
             color: CloudSurfaces.of(context).selected,
             borderRadius: BorderRadius.circular(10),
           ),
           child: Padding(
-            padding: const EdgeInsets.all(12),
-            child: SelectableText(
-              invite.manualCode,
-              style: Theme.of(context).textTheme.titleLarge,
+            padding: const EdgeInsetsDirectional.only(
+              start: 12,
+              end: 4,
+              top: 4,
+              bottom: 4,
+            ),
+            child: Row(
+              spacing: 8,
+              children: [
+                Expanded(child: SelectableText(invite.manualCode)),
+                CloudIconButton(
+                  label: 'Copy pairing code',
+                  icon: Icons.copy_outlined,
+                  onPressed: () async {
+                    await Clipboard.setData(
+                      ClipboardData(text: invite.manualCode),
+                    );
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Pairing code copied.')),
+                      );
+                    }
+                  },
+                ),
+              ],
             ),
           ),
         ),
-        CloudButton(
-          variant: CloudButtonVariant.text,
-          onPressed: () async {
-            await Clipboard.setData(ClipboardData(text: invite.manualCode));
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Pairing code copied.')),
-              );
-            }
-          },
-          child: const Text('Copy pairing code'),
-        ),
-      ] else
-        Wrap(
-          spacing: 16,
-          runSpacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Semantics(
-              image: true,
-              label: 'Pairing QR code',
-              child: SizedBox.square(
-                dimension: 184,
-                child: QrImageView(
-                  data: invite.qr,
-                  backgroundColor: Colors.white,
-                  errorStateBuilder: (_, _) => const Center(
-                    child: Text('Could not display the QR code. Use the pairing code.'),
+      ] else ...[
+        const Text('Scan this code in Aedux on your phone.'),
+        Align(
+          child: Semantics(
+            image: true,
+            label: 'Pairing QR code',
+            child: SizedBox.square(
+              dimension: 184,
+              child: QrImageView(
+                data: invite.qr,
+                backgroundColor: Colors.white,
+                errorStateBuilder: (_, _) => const Center(
+                  child: Text(
+                    'Could not display the QR code. Use the pairing code.',
                   ),
                 ),
               ),
             ),
-            SizedBox(
-              width: 160,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const StatusText('Ready to scan'),
-                  Text(
-                    'Approve pairing here after the scan.',
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                ],
-              ),
-            ),
-          ],
+          ),
         ),
+      ],
       Text(
-        'Pairing codes expire after 3 minutes.',
+        'Expires after 3 minutes.',
         style: Theme.of(context).textTheme.bodySmall,
       ),
     ],
@@ -301,11 +285,14 @@ class _HostApprovalState extends State<HostApproval> {
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
-    spacing: 8,
+    spacing: 16,
     children: [
       if (widget.showTitle)
-        StatusText('Pair with ${widget.request.name}?', icon: Icons.phone_android),
-      const Text('Allow this phone to connect as a display.'),
+        Semantics(
+          liveRegion: true,
+          child: SectionHeading('Pair with ${widget.request.name}?'),
+        ),
+      const Text('This phone can connect as a display.'),
       Wrap(
         spacing: 8,
         runSpacing: 8,
@@ -343,12 +330,18 @@ class PairedPhonesDialog extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (host.paired.isEmpty)
-              const StatusText('No paired phones yet.', icon: Icons.phone_android),
+              const StatusText(
+                'No paired phones yet.',
+                icon: Icons.phone_android,
+              ),
             for (final phone in host.paired.entries) ...[
               Row(
                 children: [
                   Expanded(
-                    child: DeviceRow(name: phone.value, icon: Icons.phone_android),
+                    child: DeviceRow(
+                      name: phone.value,
+                      icon: Icons.phone_android,
+                    ),
                   ),
                   CloudButton(
                     variant: CloudButtonVariant.text,

@@ -16,7 +16,7 @@ class ViewerLayout extends StatelessWidget {
     required this.onClosePanel,
     required this.openPanelFocus,
     required this.closePanelFocus,
-    required this.collapsedStatus,
+    required this.status,
     required this.panelDock,
     required this.onPanelDocked,
   });
@@ -29,7 +29,7 @@ class ViewerLayout extends StatelessWidget {
   final VoidCallback onClosePanel;
   final FocusNode openPanelFocus;
   final FocusNode closePanelFocus;
-  final String collapsedStatus;
+  final String status;
   final Offset panelDock;
   final ValueChanged<Offset> onPanelDocked;
 
@@ -53,26 +53,30 @@ class ViewerLayout extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            Row(
+            Semantics(liveRegion: true, label: status),
+            Flex(
+              direction: wide ? Axis.horizontal : Axis.vertical,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(child: stage),
-                if (panelVisible && wide) SizedBox(width: 328, child: panel),
+                if (panelVisible)
+                  Align(
+                    alignment: Alignment.bottomCenter,
+                    widthFactor: wide ? 1 : null,
+                    heightFactor: wide ? null : 1,
+                    child: ConstrainedBox(
+                      constraints: wide
+                          ? const BoxConstraints.tightFor(width: 328)
+                          : BoxConstraints(
+                              maxWidth: 560,
+                              maxHeight: bounds.maxHeight * 0.7,
+                            ),
+                      child: panel,
+                    ),
+                  ),
               ],
             ),
-            if (panelVisible && !wide)
-              Align(
-                alignment: Alignment.bottomCenter,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: 560,
-                    maxHeight: bounds.maxHeight * 0.7,
-                  ),
-                  child: panel,
-                ),
-              ),
-            if (!panelVisible) ...[
-              Semantics(liveRegion: true, label: collapsedStatus),
+            if (!panelVisible)
               EdgePanelToggle(
                 key: const ValueKey('viewer-panel-toggle'),
                 size: bounds.biggest,
@@ -87,7 +91,6 @@ class ViewerLayout extends StatelessWidget {
                   math.max(16, gestures.bottom),
                 ),
               ),
-            ],
           ],
         ),
       );
@@ -119,29 +122,22 @@ class _SessionControls extends StatelessWidget {
     child: ListView(
       primary: false,
       shrinkWrap: compact,
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(24),
       children: [
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Expanded(child: header),
-            FocusRing(
-              color: Colors.white,
-              radius: 24,
-              child: IconButton(
-                focusNode: closeFocus,
-                tooltip: 'Close session controls',
-                style: IconButton.styleFrom(
-                  foregroundColor: Colors.white,
-                  minimumSize: const Size(48, 48),
-                ),
-                onPressed: onClose,
-                icon: const Icon(Icons.close),
-              ),
+            CloudIconButton(
+              dark: true,
+              focusNode: closeFocus,
+              label: 'Close session controls',
+              onPressed: onClose,
+              icon: Icons.close,
             ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 24),
         actions,
       ],
     ),
