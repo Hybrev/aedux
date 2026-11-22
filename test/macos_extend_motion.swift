@@ -121,14 +121,19 @@ NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpa
     print("Active Space changed at \(Date())")
 }
 let view = MTKView(frame: .zero, device: device)
-let motion = try Motion(device: device, seconds: 60)
+let duration = ProcessInfo.processInfo.environment["AEDUX_MOTION_SECONDS"] ?? "60"
+guard let seconds = Int(duration), (1...3600).contains(seconds) else {
+    fputs("AEDUX_MOTION_SECONDS must be between 1 and 3600.\n", stderr)
+    exit(1)
+}
+let motion = try Motion(device: device, seconds: Double(seconds))
 view.preferredFramesPerSecond = 60
 view.delegate = motion
 window.contentView = view
 window.orderFrontRegardless()
 let displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as! NSNumber).uint32Value
 print("Display \(displayID), mode \(CGDisplayCopyDisplayMode(displayID)?.refreshRate ?? 0) Hz, drawable \(view.drawableSize)")
-DispatchQueue.main.asyncAfter(deadline: .now() + 75) {
+DispatchQueue.main.asyncAfter(deadline: .now() + Double(seconds + 15)) {
     fputs("Timed out waiting for source frames.\n", stderr)
     exit(2)
 }

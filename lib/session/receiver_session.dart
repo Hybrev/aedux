@@ -23,10 +23,39 @@ Future<DisplaySize?> _readClientDisplay() async {
   }
 }
 
+Future<RTCPeerConnection> _createReceiverPeer({RelayCredentials? relay}) async {
+  final peer = await createLocalPeer(relay: relay);
+  try {
+    final transceiver = await peer.addTransceiver(
+      kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
+      init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
+    );
+    final capabilities = await getRtpReceiverCapabilities('video');
+    final h264 = (capabilities.codecs ?? <RTCRtpCodecCapability>[])
+        .where((codec) => codec.mimeType.toLowerCase() == 'video/h264')
+        .toList();
+    if (h264.isNotEmpty) await transceiver.setCodecPreferences(h264);
+
+    return peer;
+  } catch (_) {
+    await closePeer(peer);
+    rethrow;
+  }
+}
+
 enum ReceiverState { idle, connecting, connected, reconnecting, failed }
 
 class ReceiverSession extends ChangeNotifier {
-  ReceiverSession(this._selected, this._mode);
+  ReceiverSession(
+    this._selected,
+    this._mode, {
+    this._clientFor = LocalClient.new,
+    this._createPeer = _createReceiverPeer,
+  });
+
+  final LocalClient Function(HostAddress) _clientFor;
+  final Future<RTCPeerConnection> Function({RelayCredentials? relay})
+  _createPeer;
 
   final PairedHost? Function() _selected;
   final DisplayMode Function() _mode;
@@ -93,7 +122,7 @@ class ReceiverSession extends ChangeNotifier {
     required bool resume,
   }) async {
     RTCPeerConnection? candidate;
-    final client = LocalClient(host.host);
+    final client = _clientFor(host.host);
     final prior = _peer;
     var replaced = false;
     try {
@@ -120,17 +149,7 @@ class ReceiverSession extends ChangeNotifier {
           return;
         }
       }
-      final next = candidate = await createLocalPeer(relay: relay);
-      final transceiver = await next.addTransceiver(
-        kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
-        init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
-      );
-      final capabilities = await getRtpReceiverCapabilities('video');
-      final h264 = (capabilities.codecs ?? <RTCRtpCodecCapability>[])
-          .where((codec) => codec.mimeType.toLowerCase() == 'video/h264')
-          .toList();
-      if (h264.isNotEmpty) await transceiver.setCodecPreferences(h264);
-
+      final next = candidate = await _createPeer(relay: relay);
       final clientDisplay = mode == DisplayMode.extend && !resume
           ? await _readClientDisplay()
           : null;
@@ -244,7 +263,7 @@ class ReceiverSession extends ChangeNotifier {
     final id = _session;
     if (host == null || id == null) return;
     final generation = _generation;
-    final client = LocalClient(host.host);
+    final client = _clientFor(host.host);
     _heartbeatRunning = true;
     try {
       await client.post(
@@ -344,18 +363,16 @@ class ReceiverSession extends ChangeNotifier {
   }
 
   void _fail(String reason) {
-    _generation++;
-    _finishWaitingForUsbVideo();
-    _heartbeat?.cancel();
-    _videoWatchdog?.cancel();
-    _stopVideoDiagnostics();
-    state = ReceiverState.failed;
-    message = reason;
-    _notify();
+    unawaited(
+      _endConnection(
+        ReceiverState.failed,
+        reason: reason,
+      ).catchError((Object _) {}),
+    );
   }
 
   Future<void> _closeRemote(PairedHost host, String id) async {
-    final client = LocalClient(host.host);
+    final client = _clientFor(host.host);
     try {
       await client.post('/session/end', {'session': id}, token: host.token);
     } on LinkException {
@@ -367,7 +384,7 @@ class ReceiverSession extends ChangeNotifier {
 
   Future<void> disconnect() => _endConnection(ReceiverState.idle);
 
-  Future<void> _endConnection(ReceiverState nextState) {
+  Future<void> _endConnection(ReceiverState nextState, {String? reason}) {
     _generation++;
     _finishWaitingForUsbVideo();
     _heartbeat?.cancel();
@@ -381,7 +398,7 @@ class ReceiverSession extends ChangeNotifier {
     _peer = null;
     media = null;
     state = nextState;
-    message = null;
+    message = reason;
     final previousCleanup = _cleanup;
     final cleaning = previousCleanup.catchError((Object _) {}).then((_) async {
       try {

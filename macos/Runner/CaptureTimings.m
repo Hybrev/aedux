@@ -6,7 +6,7 @@
 #include <os/log.h>
 #include <stdlib.h>
 
-enum { kIntervalSeconds = 6, kTimingSamples = 512 };
+enum { kIntervalSeconds = 2, kTimingSamples = 512 };
 
 typedef struct {
   double values[kTimingSamples];

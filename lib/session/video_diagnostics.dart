@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import 'wifi_sender_queue.dart';
+
 const videoDiagnosticsEnabled = !kReleaseMode;
 const captureFrameRate =
     videoDiagnosticsEnabled &&
@@ -11,11 +13,15 @@ const captureFrameRate =
     : 60;
 
 class VideoDiagnostics {
-  VideoDiagnostics(this._readStats, {required bool outbound, this.usb = false})
-    : _type = outbound ? 'outbound-rtp' : 'inbound-rtp',
-      _label = outbound ? 'sender' : 'receiver' {
+  VideoDiagnostics(
+    this._readStats, {
+    required bool outbound,
+    this.usb = false,
+    this.wifiQueue,
+  }) : _type = outbound ? 'outbound-rtp' : 'inbound-rtp',
+       _label = outbound ? 'sender' : 'receiver' {
     _timer = Timer.periodic(
-      const Duration(seconds: 6),
+      Duration(seconds: wifiQueue == null ? 6 : 2),
       (_) => unawaited(_sample()),
     );
   }
@@ -24,6 +30,7 @@ class VideoDiagnostics {
   final String _type;
   final String _label;
   final bool usb;
+  final WifiSenderQueue? wifiQueue;
   String? _selectedPair;
   late final Timer _timer;
   Map<String, StatsReport> _previous = {};
@@ -36,6 +43,9 @@ class VideoDiagnostics {
       final reports = await _readStats();
       if (!_timer.isActive) return;
       if (usb) _logUsbPair(reports);
+      final path = wifiQueue != null && videoDiagnosticsEnabled
+          ? _wifiPath(reports)
+          : '';
       final current = <String, StatsReport>{};
       for (final report in reports) {
         final values = report.values;
@@ -44,17 +54,41 @@ class VideoDiagnostics {
           continue;
         }
         current[report.id] = report;
-        final metrics = videoIntervalMetrics(report, _previous[report.id]);
+        final previous = _previous[report.id];
+        if (wifiQueue != null) {
+          await wifiQueue!.sample(report, previous);
+          if (!_timer.isActive) return;
+        }
+        if (!videoDiagnosticsEnabled) continue;
+        final metrics = videoIntervalMetrics(report, previous);
         if (metrics.isNotEmpty) {
-          debugPrint('Aedux $_label video ${metrics.join(' ')}');
+          debugPrint('Aedux $_label video ${metrics.join(' ')}$path');
         }
       }
+      if (current.isEmpty) wifiQueue?.resetSamples();
       _previous = current;
     } catch (_) {
+      _previous.clear();
+      wifiQueue?.resetSamples();
       // Stats can become unavailable while the peer is closing.
     } finally {
       _sampling = false;
     }
+  }
+
+  String _wifiPath(List<StatsReport> reports) {
+    final byId = {for (final report in reports) report.id: report};
+    for (final transport in reports.where((r) => r.type == 'transport')) {
+      final pair = byId[transport.values['selectedCandidatePairId']]?.values;
+      if (pair == null) continue;
+      final rtt = pair['currentRoundTripTime'];
+      final bandwidth = pair['availableOutgoingBitrate'];
+      return [
+        if (rtt is num) ' rtt_ms=${(rtt * 1000).toStringAsFixed(1)}',
+        if (bandwidth is num) ' available_bps=${bandwidth.round()}',
+      ].join();
+    }
+    return '';
   }
 
   void _logUsbPair(List<StatsReport> reports) {
@@ -89,17 +123,7 @@ List<String> videoIntervalMetrics(StatsReport current, StatsReport? previous) {
     previous = null;
   }
 
-  num? delta(String key) {
-    final now = values[key];
-    final before = previous?.values[key];
-    return now is num &&
-            before is num &&
-            now.isFinite &&
-            before.isFinite &&
-            now >= before
-        ? now - before
-        : null;
-  }
+  num? delta(String key) => statsDelta(current, previous, key);
 
   final metrics = <String>[];
   void add(String key, num? value, int decimals) {

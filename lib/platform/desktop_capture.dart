@@ -8,6 +8,7 @@ import '../session/display_size.dart';
 import '../session/local_link.dart';
 import '../session/peer.dart';
 import '../session/video_diagnostics.dart';
+import '../session/wifi_sender_queue.dart';
 
 const _channel = MethodChannel('aedux/display');
 const _extend1xTrial = kProfileMode && bool.fromEnvironment('AEDUX_EXTEND_1X');
@@ -340,10 +341,14 @@ class _MacDesktop implements CapturedDesktop {
     final peer = await createLocalPeer(relay: relay);
     try {
       await peer.setRemoteDescription(RTCSessionDescription(offer, 'offer'));
-      await peer.addTrack(stream.getVideoTracks().single, stream);
+      final track = stream.getVideoTracks().single;
+      final sender = await peer.addTrack(track, stream);
       final answer = await localDescription(peer, await peer.createAnswer());
-      final diagnostics = videoDiagnosticsEnabled
-          ? VideoDiagnostics(peer.getStats, outbound: true)
+      final queue = relay == null
+          ? await _wifiQueue(peer, sender.senderId)
+          : null;
+      final diagnostics = videoDiagnosticsEnabled || queue != null
+          ? VideoDiagnostics(peer.getStats, outbound: true, wifiQueue: queue)
           : null;
       return HostPeer(answer, () async {
         diagnostics?.dispose();
@@ -353,6 +358,42 @@ class _MacDesktop implements CapturedDesktop {
       await closePeer(peer);
       rethrow;
     }
+  }
+
+  Future<WifiSenderQueue?> _wifiQueue(
+    RTCPeerConnection peer,
+    String senderId,
+  ) async {
+    // addTrack returns pre-negotiation parameters. Read the negotiated encoding.
+    Future<RTCRtpSender> negotiatedSender() async =>
+        (await peer.getSenders()).firstWhere((s) => s.senderId == senderId);
+    final sender = await negotiatedSender();
+    final parameters = sender.parameters;
+    final encoding = parameters.encodings?.singleOrNull;
+    if (encoding == null) return null;
+    parameters.degradationPreference =
+        RTCDegradationPreference.MAINTAIN_RESOLUTION;
+    await sender.setParameters(parameters);
+    return WifiSenderQueue(
+      (bitrate) async {
+        encoding.maxBitrate = bitrate;
+        if (!await sender.setParameters(parameters)) return false;
+        // The Darwin plugin acknowledges the call even when WebRTC rejects it.
+        final applied = (await negotiatedSender())
+            .parameters
+            .encodings
+            ?.singleOrNull
+            ?.maxBitrate;
+        if (videoDiagnosticsEnabled) {
+          debugPrint(
+            'Aedux Wi-Fi sender requested_bps=$bitrate applied_bps=$applied',
+          );
+        }
+        return applied == bitrate;
+      },
+      maximumBitrate: encoding.maxBitrate,
+      minimumBitrate: encoding.minBitrate ?? 1,
+    );
   }
 
   @override
