@@ -1,5 +1,16 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../session/display_size.dart';
+
+DisplaySize? viewerDisplaySize(BuildContext context) {
+  final media = MediaQueryData.fromView(View.of(context));
+  final pane = largestPane(media);
+  return DisplaySize.fromViewport(
+    pane.width * media.devicePixelRatio,
+    pane.height * media.devicePixelRatio,
+  );
+}
+
 Iterable<Rect> displayPanes(MediaQueryData media) =>
     DisplayFeatureSubScreen.subScreensInBounds(
       Offset.zero & media.size,

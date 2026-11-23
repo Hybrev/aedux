@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../session/local_link.dart';
 import '../session/receiver_controller.dart';
 import 'adaptive_form.dart';
+import 'display_panes.dart';
 import 'receiver_layout.dart';
 import 'receiver_pairing.dart';
 import 'shared.dart';
@@ -262,7 +263,11 @@ class _ConnectionSettings extends StatelessWidget {
           canExtend: receiver.canExtend,
           onChanged: receiver.selectMode,
         ),
-        CloudButton(onPressed: receiver.connect, child: const Text('Connect')),
+        CloudButton(
+          onPressed: () =>
+              receiver.connect(displaySize: viewerDisplaySize(context)),
+          child: const Text('Connect'),
+        ),
         Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 8,

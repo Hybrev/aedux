@@ -14,19 +14,17 @@ import 'video_diagnostics.dart';
 
 const _displayChannel = MethodChannel('aedux/client_display');
 
-Future<Json?> _readClientDisplay() async {
+Future<List<int>> _readClientRefreshRates() async {
   try {
     final pixels = await _displayChannel.invokeMethod<Object?>('physicalSize');
-    final size = DisplaySize.parse(pixels)?.landscape;
-    if (size == null || pixels is! Map) return null;
-    return {
-      ...size.toJson(),
-      'refreshRates': refreshTiers(pixels['refreshRates'], enabled: true),
-    };
+    return refreshTiers(
+      pixels is Map ? pixels['refreshRates'] : null,
+      enabled: true,
+    );
   } on MissingPluginException {
-    return null;
+    return const [60];
   } on PlatformException {
-    return null;
+    return const [60];
   }
 }
 
@@ -98,7 +96,7 @@ class ReceiverSession extends ChangeNotifier {
     if (!_closed) notifyListeners();
   }
 
-  Future<void> connect() async {
+  Future<void> connect({DisplaySize? displaySize}) async {
     final host = selected;
     if (host == null || state == ReceiverState.connecting || _closed) {
       return;
@@ -115,7 +113,13 @@ class ReceiverSession extends ChangeNotifier {
     final id = _session = randomToken();
     _sessionHost = host;
     try {
-      await _negotiate(host, id, generation, resume: false);
+      await _negotiate(
+        host,
+        id,
+        generation,
+        resume: false,
+        displaySize: displaySize,
+      );
       if (generation == _generation) _startHeartbeat();
     } catch (failure) {
       if (generation == _generation) {
@@ -133,6 +137,7 @@ class ReceiverSession extends ChangeNotifier {
     String id,
     int generation, {
     required bool resume,
+    DisplaySize? displaySize,
   }) async {
     RTCPeerConnection? candidate;
     final client = _clientFor(host.host);
@@ -164,7 +169,10 @@ class ReceiverSession extends ChangeNotifier {
       }
       final next = candidate = await _createPeer(relay: relay);
       final clientDisplay = mode == DisplayMode.extend && !resume
-          ? await _readClientDisplay()
+          ? {
+              if (displaySize != null) ...displaySize.toJson(),
+              'refreshRates': await _readClientRefreshRates(),
+            }
           : null;
       final offer = await localDescription(next, await next.createOffer());
       if (relay != null) requireUsbCandidates(offer, host.host.address);

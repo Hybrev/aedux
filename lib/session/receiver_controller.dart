@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../platform/receiver_device_name.dart';
+import 'display_size.dart';
 import 'local_link.dart';
 import 'paired_host.dart';
 import 'receiver_pairing.dart';
@@ -241,7 +242,8 @@ class ReceiverController extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> connect() => _session.connect();
+  Future<void> connect({DisplaySize? displaySize}) =>
+      _session.connect(displaySize: displaySize);
   Future<void> recover() => _session.recover();
   void videoStarted() => _session.videoStarted();
   void setPerformanceHudEnabled(bool enabled) =>

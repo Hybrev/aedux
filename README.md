@@ -34,7 +34,7 @@ A production Windows driver signature and macOS Developer ID credentials are req
 
 ## Display settings
 
-**Extend monitor size** defaults to **Match client display**. Android reports the active physical display mode. iOS reports the screen’s native bounds. The host uses those pixels in landscape, or uses the saved width and height from **Custom size**. The choice applies when a new Extend session starts. The host shows the virtual monitor size, the video target, and any fallback to 1920 × 1080. Odd video edges round down by one pixel. WebRTC may lower the delivered resolution as conditions change. On Windows, update to the size-aware driver to use client-matched or custom dimensions.
+**Extend monitor size** defaults to **Match client display**. The host uses the receiver viewer pane’s pixel dimensions and orientation, scaling proportionally if needed to fit the supported monitor size limits. On a device with a separating hinge, the viewer uses the largest pane. **Custom size** uses the saved width and height. The choice applies when a new Extend session starts. The host shows the virtual monitor size, the video target, and any fallback to 1920 × 1080. Odd video edges round down by one pixel. WebRTC may lower the delivered resolution as conditions change. On Windows, update to the size-aware driver to use client-matched or custom dimensions.
 
 On macOS, **Extend video quality** defaults to **Smooth (1080p)**. Choose **Lower bandwidth (720p)** or **Native** while connected. The quality setting changes the capture size and keeps the monitor at its configured size. Compare Smooth and Native with the same motion, monitor size, phone, and transport. Record decoded dimensions, frame rate, drops, and motion latency.
 

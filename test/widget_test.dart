@@ -10,6 +10,7 @@ import 'package:aedux/session/local_link.dart';
 import 'package:aedux/session/receiver_controller.dart';
 import 'package:aedux/session/receiver_saved_hosts.dart';
 import 'package:aedux/ui/adaptive_form.dart';
+import 'package:aedux/ui/display_panes.dart' show viewerDisplaySize;
 import 'package:aedux/ui/host_page.dart';
 import 'package:aedux/ui/receiver_page.dart';
 import 'package:aedux/ui/receiver_pairing.dart';
@@ -743,6 +744,41 @@ void main() {
       ],
     );
     expect(largestPane(media), const Rect.fromLTWH(0, 0, 840, 300));
+  });
+
+  testWidgets('Extend measures the viewer pane in physical pixels', (
+    tester,
+  ) async {
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetDisplayFeatures);
+    tester.view.devicePixelRatio = 2;
+    tester.view.physicalSize = const Size(1520, 1560);
+    tester.view.displayFeatures = const [
+      DisplayFeature(
+        bounds: Rect.fromLTWH(370, 0, 20, 780),
+        type: DisplayFeatureType.hinge,
+        state: DisplayFeatureState.postureFlat,
+      ),
+    ];
+    await tester.pumpWidget(Builder(builder: (_) => const SizedBox()));
+
+    final context = tester.element(find.byType(SizedBox));
+    expect(viewerDisplaySize(context).toString(), '740 × 1560');
+
+    tester.view.resetDisplayFeatures();
+    tester.view.physicalSize = const Size(2556, 1179);
+    await tester.pump();
+    expect(viewerDisplaySize(context).toString(), '2556 × 1179');
+
+    tester.view.physicalSize = const Size(5120, 2880);
+    await tester.pump();
+    final capped = viewerDisplaySize(context)!;
+    expect(
+      capped.width * capped.height,
+      lessThanOrEqualTo(DisplaySize.maxPixels),
+    );
+    expect(capped.width / capped.height, closeTo(16 / 9, 0.001));
   });
 
   testWidgets('Receiver separates panes at a hinge and stacks on resize', (

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 /// Physical pixels, independent of Flutter layout and host display scaling.
 class DisplaySize {
   const DisplaySize._(this.width, this.height);
@@ -32,8 +34,22 @@ class DisplaySize {
       ? DisplaySize._(width, height)
       : null;
 
-  DisplaySize get landscape =>
-      width < height ? DisplaySize._(height, width) : this;
+  static DisplaySize? fromViewport(double width, double height) {
+    if (!width.isFinite || !height.isFinite || width <= 0 || height <= 0) {
+      return null;
+    }
+    final scale = math.min(
+      1.0,
+      math.min(
+        maxEdge / math.max(width, height),
+        math.sqrt(maxPixels / (width * height)),
+      ),
+    );
+    return parse({
+      'width': scale == 1 ? width.round() : (width * scale).floor(),
+      'height': scale == 1 ? height.round() : (height * scale).floor(),
+    });
+  }
 
   DisplaySize videoSize(int lines) {
     var videoWidth = width;

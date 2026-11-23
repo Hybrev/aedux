@@ -216,8 +216,7 @@ class HostSessions {
         mirrorSource,
         resolution,
         mode == DisplayMode.extend
-            ? customExtendSize ??
-                  DisplaySize.parse(data['clientDisplay'])?.landscape
+            ? customExtendSize ?? DisplaySize.parse(report)
             : null,
         extendQuality,
         refreshTiers(report is Map ? report['refreshRates'] : null),

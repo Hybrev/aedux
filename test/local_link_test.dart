@@ -477,17 +477,17 @@ void main() {
         'clientDisplay': phonePixels,
       };
       await client.post('/session/start', session, token: token);
-      final landscape = DisplaySize.parse(phonePixels)!.landscape;
-      expect(capture.extendSizes, [landscape]);
-      expect(host.activeExtendDisplay?.monitor, landscape);
-      expect(host.activeExtendDisplay?.video.toString(), '2556 × 1178');
+      final portrait = DisplaySize.parse(phonePixels)!;
+      expect(capture.extendSizes, [portrait]);
+      expect(host.activeExtendDisplay?.monitor, portrait);
+      expect(host.activeExtendDisplay?.video.toString(), '1178 × 2556');
       await client.post('/session/start', {
         ...session,
         'resume': true,
         'clientDisplay': {'width': 3200, 'height': 1440},
       }, token: token);
-      expect(capture.extendSizes, [landscape]);
-      expect(host.activeExtendDisplay?.monitor, landscape);
+      expect(capture.extendSizes, [portrait]);
+      expect(host.activeExtendDisplay?.monitor, portrait);
       await host.selectResolution(StreamResolution.p540);
       expect(capture.desktop.resolutions, isEmpty);
       await host.endSession();
