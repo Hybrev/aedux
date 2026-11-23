@@ -5,6 +5,7 @@
 @interface FrameSink : NSObject <RTCVideoCapturerDelegate>
 @property(nonatomic, readonly) NSMutableArray<RTCVideoFrame *> *frames;
 @property(nonatomic) int64_t waitForTimestamp;
+@property(nonatomic) NSUInteger waitForCount;
 @property(nonatomic, strong) dispatch_semaphore_t delivered;
 @end
 
@@ -19,7 +20,9 @@
 
 - (void)capturer:(RTCVideoCapturer *)capturer didCaptureVideoFrame:(RTCVideoFrame *)frame {
   [self.frames addObject:frame];
-  if (frame.timeStampNs == self.waitForTimestamp) dispatch_semaphore_signal(self.delivered);
+  if (frame.timeStampNs == self.waitForTimestamp || self.frames.count == self.waitForCount) {
+    dispatch_semaphore_signal(self.delivered);
+  }
 }
 @end
 
@@ -30,7 +33,8 @@ static SCStreamConfiguration *Configuration(size_t width, size_t height) {
   return configuration;
 }
 
-static void Submit(CaptureDelivery *delivery, size_t width, size_t height, int64_t timestamp) {
+static void SubmitWithStatus(CaptureDelivery *delivery, size_t width, size_t height,
+                             int64_t timestamp, SCFrameStatus status) {
   CVPixelBufferRef pixels = NULL;
   NSDictionary *attributes = @{(__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey: @{}};
   assert(CVPixelBufferCreate(kCFAllocatorDefault, width, height,
@@ -43,10 +47,19 @@ static void Submit(CaptureDelivery *delivery, size_t width, size_t height, int64
   CMSampleBufferRef sample = NULL;
   assert(CMSampleBufferCreateReadyWithImageBuffer(kCFAllocatorDefault,
       pixels, format, &time, &sample) == noErr);
+  CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample, true);
+  CFMutableDictionaryRef attributesForSample = (CFMutableDictionaryRef)CFArrayGetValueAtIndex(
+      attachments, 0);
+  CFDictionarySetValue(attributesForSample, (__bridge CFStringRef)SCStreamFrameInfoStatus,
+                       (__bridge CFNumberRef)@(status));
   [delivery submitSample:sample];
   CFRelease(sample);
   CFRelease(format);
   CVPixelBufferRelease(pixels);
+}
+
+static void Submit(CaptureDelivery *delivery, size_t width, size_t height, int64_t timestamp) {
+  SubmitWithStatus(delivery, width, height, timestamp, SCFrameStatusComplete);
 }
 
 static void WaitForRetry(dispatch_queue_t queue) {
@@ -58,49 +71,111 @@ static void WaitForRetry(dispatch_queue_t queue) {
       dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
 }
 
+static void CheckRepeatCadence(void) {
+  dispatch_queue_t queue = dispatch_queue_create("aedux.repeat.test", DISPATCH_QUEUE_SERIAL);
+  FrameSink *sink = [[FrameSink alloc] init];
+  SCStreamConfiguration *initial = Configuration(18, 10);
+  SCStreamConfiguration *target = Configuration(32, 18);
+  CaptureDelivery *delivery = [[CaptureDelivery alloc]
+      initWithDelegate:sink queue:queue configuration:initial frameRate:60 diagnostics:NO];
+  WaitForRetry(queue);
+  dispatch_sync(queue, ^{
+    assert(sink.frames.count == 0);
+    sink.waitForCount = 4;
+    Submit(delivery, 18, 10, 1);
+    SubmitWithStatus(delivery, 18, 10, 2, SCFrameStatusIdle);
+  });
+  assert(dispatch_semaphore_wait(sink.delivered,
+      dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0);
+
+  __block NSUInteger suspendedCount;
+  dispatch_sync(queue, ^{
+    RTCVideoFrame *first = sink.frames.firstObject;
+    RTCVideoFrame *repeat = sink.frames.lastObject;
+    assert(repeat.buffer == first.buffer);
+    assert(repeat.timeStampNs > sink.frames[sink.frames.count - 2].timeStampNs);
+    Submit(delivery, 18, 10, 1);
+    assert(sink.frames.lastObject.buffer != first.buffer);
+    assert(sink.frames.lastObject.timeStampNs > repeat.timeStampNs);
+    SubmitWithStatus(delivery, 18, 10, 3, SCFrameStatusSuspended);
+    suspendedCount = sink.frames.count;
+  });
+  WaitForRetry(queue);
+  dispatch_sync(queue, ^{
+    assert(sink.frames.count == suspendedCount);
+    sink.waitForCount = suspendedCount + 2;
+    Submit(delivery, 18, 10, 4);
+  });
+  assert(dispatch_semaphore_wait(sink.delivered,
+      dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0);
+
+  [delivery expectConfiguration:target];
+  __block NSUInteger resizeCount;
+  dispatch_sync(queue, ^{ resizeCount = sink.frames.count; });
+  WaitForRetry(queue);
+  dispatch_sync(queue, ^{
+    assert(sink.frames.count == resizeCount);
+    sink.waitForCount = resizeCount + 1;
+  });
+  [delivery restoreConfiguration:initial];
+  assert(dispatch_semaphore_wait(sink.delivered,
+      dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0);
+
+  [delivery expectConfiguration:target];
+  dispatch_sync(queue, ^{
+    Submit(delivery, 32, 18, 5);
+    assert(sink.frames.lastObject.width == 32);
+    [delivery deactivate];
+    resizeCount = sink.frames.count;
+  });
+  WaitForRetry(queue);
+  dispatch_sync(queue, ^{ assert(sink.frames.count == resizeCount); });
+}
+
 int main(void) {
   @autoreleasepool {
     dispatch_queue_t queue = dispatch_queue_create("aedux.delivery.test", DISPATCH_QUEUE_SERIAL);
     FrameSink *sink = [[FrameSink alloc] init];
     SCStreamConfiguration *initial = Configuration(18, 10);
     CaptureDelivery *delivery = [[CaptureDelivery alloc]
-        initWithDelegate:sink queue:queue configuration:initial detachSurfaces:YES diagnostics:NO];
+        initWithDelegate:sink queue:queue configuration:initial frameRate:1 diagnostics:NO];
     dispatch_sync(queue, ^{
-      for (int64_t index = 1; index <= 6; ++index) Submit(delivery, 18, 10, index);
-      assert(sink.frames.count == 4);
-      sink.waitForTimestamp = 6 * NSEC_PER_SEC;
-      [sink.frames removeLastObject];
+      for (int64_t index = 1; index <= 7; ++index) Submit(delivery, 18, 10, index);
+      assert(sink.frames.count == 5);
+      sink.waitForTimestamp = 7 * NSEC_PER_SEC;
+      // The newest buffer is still in the repeat cache.
+      [sink.frames removeObjectAtIndex:0];
     });
     assert(dispatch_semaphore_wait(sink.delivered,
         dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
 
     dispatch_sync(queue, ^{
-      assert(sink.frames.count == 4);
-      assert(sink.frames.lastObject.timeStampNs == 6 * NSEC_PER_SEC);
-      Submit(delivery, 18, 10, 7);
-      [delivery expectConfiguration:Configuration(32, 18)];
+      assert(sink.frames.count == 5);
+      assert(sink.frames.lastObject.timeStampNs == 7 * NSEC_PER_SEC);
       Submit(delivery, 18, 10, 8);
-      assert(sink.frames.count == 4);
+      [delivery expectConfiguration:Configuration(32, 18)];
+      Submit(delivery, 18, 10, 9);
+      assert(sink.frames.count == 5);
     });
     WaitForRetry(queue);
     dispatch_sync(queue, ^{
-      assert(sink.frames.count == 4);
-      for (int64_t index = 9; index <= 13; ++index) Submit(delivery, 32, 18, index);
-      assert(sink.frames.count == 8);
-      Submit(delivery, 18, 10, 14);
-      assert(sink.frames.count == 8);
+      assert(sink.frames.count == 5);
+      for (int64_t index = 10; index <= 15; ++index) Submit(delivery, 32, 18, index);
+      assert(sink.frames.count == 10);
+      Submit(delivery, 18, 10, 16);
+      assert(sink.frames.count == 10);
       assert(sink.frames.lastObject.width == 32);
-      assert(sink.frames.lastObject.timeStampNs == 12 * NSEC_PER_SEC);
+      assert(sink.frames.lastObject.timeStampNs == 14 * NSEC_PER_SEC);
       [delivery deactivate];
       [sink.frames removeLastObject];
     });
     WaitForRetry(queue);
     dispatch_sync(queue, ^{
-      Submit(delivery, 32, 18, 14);
-      assert(sink.frames.count == 7);
+      Submit(delivery, 32, 18, 16);
+      assert(sink.frames.count == 9);
     });
     CaptureDelivery *mirror = [[CaptureDelivery alloc]
-        initWithDelegate:sink queue:queue configuration:initial detachSurfaces:NO diagnostics:NO];
+        initWithDelegate:sink queue:queue configuration:initial frameRate:1 diagnostics:NO];
     SCStreamConfiguration *target = Configuration(32, 18);
     [mirror expectConfiguration:target];
     dispatch_sync(queue, ^{
@@ -132,7 +207,7 @@ int main(void) {
     [mirror deactivate];
     for (int64_t index = 15; index < 18; ++index) {
       CaptureDelivery *restart = [[CaptureDelivery alloc]
-          initWithDelegate:sink queue:queue configuration:initial detachSurfaces:YES diagnostics:NO];
+          initWithDelegate:sink queue:queue configuration:initial frameRate:1 diagnostics:NO];
       dispatch_sync(queue, ^{
         [sink.frames removeAllObjects];
         Submit(restart, 18, 10, index);
@@ -141,5 +216,7 @@ int main(void) {
         [restart deactivate];
       });
     }
+    CheckRepeatCadence();
   }
+  return 0;
 }

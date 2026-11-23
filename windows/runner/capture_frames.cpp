@@ -18,6 +18,7 @@
 
 #include "capture_diagnostics.h"
 #include "capture_pixels.h"
+#include "frame_repeat_cadence.h"
 #include "rtc_video_frame.h"
 
 namespace aedux {
@@ -138,7 +139,7 @@ class CaptureFrames::Impl {
               int resolution, int frame_rate, bool diagnostics)
       : source_(std::move(source)), resolution_(resolution), diagnostics_(diagnostics),
         frame_interval_(std::chrono::microseconds(1000000 / frame_rate)),
-        size_(item.Size()) {
+        repeat_cadence_(frame_interval_), item_(item), size_(item.Size()) {
     constexpr UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
     if (FAILED(CreateDevice(flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT))) {
       device_ = nullptr;
@@ -164,7 +165,12 @@ class CaptureFrames::Impl {
             signal->frame_arrived = true;
             signal->changed.notify_one();
           });
-      session_ = pool_.CreateCaptureSession(item);
+      closed_ = item_.Closed(auto_revoke, [signal = signal_](const auto&, const auto&) {
+        std::lock_guard lock(signal->mutex);
+        signal->stopping = true;
+        signal->changed.notify_one();
+      });
+      session_ = pool_.CreateCaptureSession(item_);
       session_.StartCapture();
       worker_ = std::thread([this] { Run(); });
     } catch (...) {
@@ -210,6 +216,7 @@ class CaptureFrames::Impl {
     }
     if (worker_.joinable()) worker_.join();
     arrival_.revoke();
+    closed_.revoke();
     try { if (session_) session_.Close(); } catch (const hresult_error&) {}
     try { if (pool_) pool_.Close(); } catch (const hresult_error&) {}
   }
@@ -233,14 +240,19 @@ class CaptureFrames::Impl {
         const auto wake = [this] {
           return signal_->stopping || signal_->frame_arrived || resolution_update_.has_value();
         };
-        if (slots_[0].sequence || slots_[1].sequence) {
+        if (ReadingBack()) {
           signal_->changed.wait_for(lock, std::chrono::milliseconds(1), wake);
         } else if (pending_) {
           signal_->changed.wait_until(lock, next_submission_, wake);
+        } else if (const auto deadline = repeat_cadence_.deadline()) {
+          signal_->changed.wait_until(lock, *deadline, wake);
         } else {
           signal_->changed.wait(lock, wake);
         }
-        if (signal_->stopping) break;
+        if (signal_->stopping) {
+          if (resolution_update_) resolution_result_ = false;
+          break;
+        }
         arrived = std::exchange(signal_->frame_arrived, false);
         resolution = std::exchange(resolution_update_, std::nullopt);
       }
@@ -258,24 +270,50 @@ class CaptureFrames::Impl {
             }
           }
         }
+        RepeatIfDue();
         diagnostics_.LogInterval(output_);
       } catch (...) {
         // An interrupted capture can leave queued frames tied to a lost surface.
-        pending_ = nullptr;
-        slots_ = {};
-        scaler_.reset();
-        layout_ready_ = false;
+        InvalidateFrames();
       }
       if (resolution) {
         std::lock_guard lock(signal_->mutex);
-        resolution_result_ = resolution_applied;
+        resolution_result_ = resolution_applied && !signal_->stopping;
       }
     }
 
+    InvalidateFrames();
+    uninit_apartment();
+  }
+
+  bool ReadingBack() const { return slots_[0].sequence || slots_[1].sequence; }
+
+  void ClearRepeat() {
+    repeat_cadence_.Reset();
+    last_frame_ = nullptr;
+  }
+
+  void InvalidateFrames() {
+    ClearRepeat();
     pending_ = nullptr;
     slots_ = {};
     scaler_.reset();
-    uninit_apartment();
+    layout_ready_ = false;
+    next_submission_ = {};
+  }
+
+  void RepeatIfDue() {
+    const auto& deadline = repeat_cadence_.deadline();
+    const auto now = Clock::now();
+    if (!deadline || now < *deadline || pending_ || ReadingBack()) return;
+    {
+      std::lock_guard lock(signal_->mutex);
+      if (signal_->stopping || signal_->frame_arrived || resolution_update_) return;
+    }
+    // The custom source stamps each submission. The owned I420 pixels can be reused.
+    source_->OnCapturedFrame(last_frame_);
+    repeat_cadence_.RepeatedAt(Clock::now());
+    diagnostics_.Repeated();
   }
 
   void DrainCapture() {
@@ -283,16 +321,15 @@ class CaptureFrames::Impl {
       auto frame = pool_.TryGetNextFrame();
       if (!frame) return;
       const auto size = frame.ContentSize();
-      if (size.Width < 2 || size.Height < 2) continue;
+      if (size.Width < 2 || size.Height < 2) {
+        InvalidateFrames();
+        continue;
+      }
       if (size.Width != size_.Width || size.Height != size_.Height) {
         frame.Close();
-        pending_ = nullptr;
-        slots_ = {};
-        scaler_.reset();
-        layout_ready_ = false;
+        InvalidateFrames();
         pool_.Recreate(direct_device_, kCaptureFormat, kCaptureBuffers, size);
         size_ = size;
-        next_submission_ = {};
         return;
       }
       diagnostics_.Captured(static_cast<bool>(pending_));
@@ -330,6 +367,7 @@ class CaptureFrames::Impl {
     input_ = input;
     output_ = output;
     layout_ready_ = true;
+    ClearRepeat();
   }
 
   bool ApplyResolution(int resolution) {
@@ -426,8 +464,10 @@ class CaptureFrames::Impl {
       }
       context_->Unmap(slot->texture.get(), 0);
       const auto converted = Clock::now();
-      source_->OnCapturedFrame(RTCVideoFrame::Create(
-          output_.width, output_.height, i420_.data(), static_cast<int>(i420_.size())));
+      last_frame_ = RTCVideoFrame::Create(
+          output_.width, output_.height, i420_.data(), static_cast<int>(i420_.size()));
+      source_->OnCapturedFrame(last_frame_);
+      repeat_cadence_.FreshFrameAt(Clock::now());
       delivered_sequence_ = sequence;
       diagnostics_.Delivered(ready - slot->submitted, conversion_start - ready,
                              converted - conversion_start);
@@ -438,6 +478,8 @@ class CaptureFrames::Impl {
   int resolution_;
   CaptureDiagnostics diagnostics_;
   const std::chrono::microseconds frame_interval_;
+  FrameRepeatCadence repeat_cadence_;
+  GraphicsCaptureItem item_{nullptr};
   winrt::Windows::Graphics::SizeInt32 size_;
   com_ptr<ID3D11Device> device_;
   com_ptr<ID3D11DeviceContext> context_;
@@ -445,6 +487,7 @@ class CaptureFrames::Impl {
   Direct3D11CaptureFramePool pool_{nullptr};
   GraphicsCaptureSession session_{nullptr};
   Direct3D11CaptureFramePool::FrameArrived_revoker arrival_;
+  GraphicsCaptureItem::Closed_revoker closed_;
   std::shared_ptr<CaptureSignal> signal_ = std::make_shared<CaptureSignal>();
   std::thread worker_;
   std::optional<int> resolution_update_;
@@ -457,6 +500,7 @@ class CaptureFrames::Impl {
   bool layout_ready_ = false;
   BgraScaler cpu_scaler_;
   std::vector<uint8_t> i420_;
+  scoped_refptr<RTCVideoFrame> last_frame_;
   Clock::time_point next_submission_{};
   uint64_t sequence_ = 0;
   uint64_t delivered_sequence_ = 0;

@@ -17,6 +17,7 @@ class CaptureDiagnostics {
   void Skipped();
   void Delivered(CaptureClock::duration readback, CaptureClock::duration scaling,
                  CaptureClock::duration conversion);
+  void Repeated();
   void LogCpuFallback();
   void LogInterval(AeduxFrameSize output);
 
@@ -28,6 +29,7 @@ class CaptureDiagnostics {
   CaptureClock::duration conversion_{};
   int captured_ = 0;
   int delivered_ = 0;
+  int repeated_ = 0;
   int skipped_ = 0;
   bool fallback_logged_ = false;
 };

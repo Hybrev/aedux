@@ -1,11 +1,11 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <WebRTC/RTCVideoCapturer.h>
 
-@interface CaptureDelivery : NSObject <SCStreamOutput>
+@interface CaptureDelivery : NSObject <SCStreamOutput, SCStreamDelegate>
 - (instancetype)initWithDelegate:(id<RTCVideoCapturerDelegate>)delegate
                            queue:(dispatch_queue_t)queue
                    configuration:(SCStreamConfiguration *)configuration
-                  detachSurfaces:(BOOL)detachSurfaces
+                       frameRate:(int)frameRate
                      diagnostics:(BOOL)diagnostics;
 - (void)expectConfiguration:(SCStreamConfiguration *)configuration;
 - (void)restoreConfiguration:(SCStreamConfiguration *)configuration;

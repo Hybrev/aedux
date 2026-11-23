@@ -41,14 +41,14 @@ static CGSize BackingSize(CGDirectDisplayID displayID) {
 }
 
 static SCStreamConfiguration *CaptureConfiguration(
-    AeduxFrameSize size, CMTime interval) {
+    AeduxFrameSize size, CMTime interval, BOOL showsCursor) {
   SCStreamConfiguration *configuration = [[SCStreamConfiguration alloc] init];
   configuration.width = (size_t)size.width;
   configuration.height = (size_t)size.height;
   configuration.minimumFrameInterval = interval;
   configuration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
   configuration.queueDepth = 3;
-  configuration.showsCursor = YES;
+  configuration.showsCursor = showsCursor;
   return configuration;
 }
 
@@ -69,6 +69,8 @@ static FlutterError *CaptureEnded(void) {
           sourceSize:(CGSize)sourceSize
            resolution:(int)resolution
             frameRate:(int)frameRate
+          showsCursor:(BOOL)showsCursor
+     explicitInterval:(BOOL)explicitInterval
            diagnostics:(BOOL)diagnostics
               result:(FlutterResult)result {
   if (!AeduxValidResolution(resolution) &&
@@ -132,20 +134,25 @@ static FlutterError *CaptureEnded(void) {
       self.source = source;
       self.capturingExtend = !CGSizeEqualToSize(sourceSize, CGSizeZero);
       // The virtual display supplies its negotiated cadence.
-      CMTime interval = self.capturingExtend && frameRate != 30
+      CMTime interval = self.capturingExtend && frameRate != 30 && !explicitInterval
           ? kCMTimeZero : CMTimeMake(1, frameRate);
-      SCStreamConfiguration *configuration = CaptureConfiguration(captureSize, interval);
+      SCStreamConfiguration *configuration = CaptureConfiguration(captureSize, interval, showsCursor);
+      if (diagnostics) {
+        NSLog(@"Aedux macOS capture setup display=%u frame_rate=%d min_interval_ms=%.2f cursor=%@",
+              selected.displayID, frameRate, CMTimeGetSeconds(interval) * 1000,
+              showsCursor ? @"shown" : @"hidden");
+      }
 
-      SCStream *stream = [[SCStream alloc] initWithFilter:filter
-                                           configuration:configuration
-                                                delegate:nil];
       NSError *outputError = nil;
       dispatch_queue_attr_t queueAttributes = dispatch_queue_attr_make_with_autorelease_frequency(
           DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
       dispatch_queue_t queue = dispatch_queue_create("aedux.screen.capture", queueAttributes);
       CaptureDelivery *delivery = [[CaptureDelivery alloc]
           initWithDelegate:source queue:queue configuration:configuration
-          detachSurfaces:self.capturingExtend diagnostics:diagnostics];
+          frameRate:frameRate diagnostics:diagnostics];
+      SCStream *stream = [[SCStream alloc] initWithFilter:filter
+                                           configuration:configuration
+                                                delegate:delivery];
       if (![stream addStreamOutput:delivery type:SCStreamOutputTypeScreen
            sampleHandlerQueue:queue error:&outputError]) {
         self.source = nil;
@@ -246,7 +253,8 @@ static FlutterError *CaptureEnded(void) {
 
   self.updating = YES;
   NSUInteger generation = self.captureGeneration;
-  SCStreamConfiguration *next = CaptureConfiguration(size, current.minimumFrameInterval);
+  SCStreamConfiguration *next = CaptureConfiguration(size, current.minimumFrameInterval,
+                                                      current.showsCursor);
   CaptureDelivery *delivery = self.delivery;
   [delivery expectConfiguration:next];
   [self.stream updateConfiguration:next completionHandler:^(NSError *error) {

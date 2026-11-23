@@ -7,6 +7,8 @@
           sourceSize:(CGSize)sourceSize
            resolution:(int)resolution
             frameRate:(int)frameRate
+          showsCursor:(BOOL)showsCursor
+     explicitInterval:(BOOL)explicitInterval
            diagnostics:(BOOL)diagnostics
               result:(FlutterResult)result;
 - (void)setResolution:(int)resolution result:(FlutterResult)result;

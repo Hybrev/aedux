@@ -48,6 +48,8 @@ Profile and debug builds log interval summaries. Read Android receiver logs via 
 
 For active-window drops, compare three one-minute runs per preset and transport with the same monitor size and phone. Use the same scrolling, window dragging, and video sequence for each run. Exclude idle and setup intervals. Compare the host callback and handoff rates, pool stalls, replaced frames, and sender and receiver frame-count deltas. Record decoded size, freezes, and p95 motion latency. Test Smooth and Native on Wi-Fi and USB separately. The Smooth target is at least 55 decoded fps on a capable 60 Hz receiver during continuous motion.
 
+Both desktop hosts repeat the last valid frame when fresh capture is late. Capture logs report fresh and repeated handoffs separately. During continuous motion, verify that the numbered frames advance on the phone and record unique visible fps. During static content, compare total handoff and decoded fps, bitrate, and host CPU use.
+
 ### High-refresh macOS Extend trial
 
 Build the host with `flutter build macos --profile --dart-define=AEDUX_HIGH_REFRESH=true` and use an updated mobile receiver. The host tries the highest supported tier at the selected dimensions (120, 90, then 60 Hz). The default host uses 60 Hz. For a matched Wi-Fi controller baseline, add `--dart-define=AEDUX_LOW_LATENCY_WIFI=false` to the high-refresh build. The 30 fps diagnostic override still takes precedence.
@@ -57,6 +59,8 @@ The motion fixture follows the virtual display rate. Use `AEDUX_MOTION_FPS` to o
 ### Native 60 fps on macOS
 
 Select **Native** and run `swiftc test/macos_extend_motion.swift -o /tmp/aedux-motion && /tmp/aedux-motion` while Extend is connected. The tool shows a numbered moving pattern only on the Aedux virtual display. It warms up for two seconds, then measures source submissions for one minute. It also reports Metal presentation timestamps when macOS supplies them. Pass the numeric display ID if there are multiple Aedux displays.
+
+For the cursor-dependent stall, run `AEDUX_MOTION_POINTER_PROBE=1 /tmp/aedux-motion`. Keep the animated window focused and hold the pointer still on each display for at least ten seconds. Compare the fixture's pointer phases with capture logs and phone-visible frame IDs. Repeat with Spotify showing a moving animation. Debug/profile builds accept `--dart-define=AEDUX_CAPTURE_CURSOR=false` to exclude the cursor and `--dart-define=AEDUX_EXPLICIT_CAPTURE_INTERVAL=true` to test an explicit capture interval on the same virtual display.
 
 For each run, compare the source with the host’s raw ScreenCaptureKit callbacks, accepted images, WebRTC handoffs, and encoded dimensions and frame counts. Compare those with the receiver’s decoded dimensions, decoded fps, dropped frames, and freezes. Idle callbacks contain no new desktop frame. The host logs p99 handoff gaps and the lowest one-second handoff count in each two-second interval. Use a high-speed recording of the phone’s numbered frames to measure unique visible frames and presentation gaps.
 
@@ -90,6 +94,8 @@ clang -fobjc-arc -F "$frameworks" -Wl,-rpath,"$frameworks" \
   -o "$test_dir/capture-delivery"
 "$test_dir/capture-delivery"
 ```
+
+Run the Windows repeat deadline tests with `c++ -std=c++17 test/windows_frame_repeat_cadence_test.cpp -o /tmp/aedux-repeat-cadence && /tmp/aedux-repeat-cadence`.
 
 Compile `test/windows_capture_pixels_benchmark.cpp` with `windows/runner/capture_pixels.cpp` using C++17 and release optimizations. Run with `--benchmark` to test byte equality and time three warmed runs per output preset. The candidate matched all 72 input, stride, and preset cases on Apple Silicon. Median 4K downscale and conversion improved by 25–32% on that machine. Windows uses the existing converter until the candidate matches byte-for-byte and gains at least 10% across three warmed runs on the target host.
 

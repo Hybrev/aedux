@@ -35,6 +35,8 @@ final class Motion: NSObject, MTKViewDelegate {
     var start: Double?
     var submissions: [(Int, Double)] = []
     var presentations: [(Int, Double)] = []
+    var displayTickCount = 0
+    var drawRequests = 0
     let seconds: Double
 
     init(device: MTLDevice, seconds: Double) throws {
@@ -52,13 +54,7 @@ final class Motion: NSObject, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         let now = CACurrentMediaTime()
-        let measurementStart = start ?? (now + 2)
-        start = measurementStart
-        if now >= measurementStart + seconds {
-            report("Source submissions", submissions)
-            report("Metal presentations", presentations)
-            exit(0)
-        }
+        guard let measurementStart = start, now < measurementStart + seconds else { return }
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let buffer = queue.makeCommandBuffer(), let encoder = buffer.makeRenderCommandEncoder(descriptor: pass)
         else { return }
@@ -95,6 +91,57 @@ final class Motion: NSObject, MTKViewDelegate {
                      label, Double(samples.count) / seconds, buckets.min()!, gaps[Int(ceil(Double(gaps.count) * 0.99)) - 1],
                      samples.first!.0, samples.last!.0))
     }
+}
+
+func startPointerProbe(motion: Motion, window: NSWindow, displayID: CGDirectDisplayID) -> DispatchSourceTimer {
+    let timer = DispatchSource.makeTimerSource(queue: .main)
+    timer.schedule(deadline: .now(), repeating: .milliseconds(200))
+    var lastSample: CFTimeInterval?
+    var previousTicks = 0
+    var previousDraws = 0
+    var previousSubmissions = 0
+    var previousPresentations = 0
+    var previousLocation = NSEvent.mouseLocation
+    var pointerMoved = false
+    var pointerStates: Set<String> = []
+    timer.setEventHandler {
+        let now = CACurrentMediaTime()
+        guard let start = motion.start, now >= start, now < start + motion.seconds else { return }
+        let location = NSEvent.mouseLocation
+        if let screen = window.screen,
+           (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID {
+            pointerStates.insert(screen.frame.contains(location) ? "inside" : "outside")
+        } else {
+            pointerStates.insert("unknown")
+        }
+        pointerMoved = pointerMoved || location != previousLocation
+        previousLocation = location
+        if let lastSample {
+            let elapsed = now - lastSample
+            guard elapsed >= 1 else { return }
+            let pointer = pointerStates.count > 1 ? "mixed" : pointerStates.first ?? "unknown"
+            let visible = window.occlusionState.contains(.visible)
+            let epoch = Date().timeIntervalSince1970
+            let tickFPS = Double(motion.displayTickCount - previousTicks) / elapsed
+            let drawFPS = Double(motion.drawRequests - previousDraws) / elapsed
+            let sourceFPS = Double(motion.submissions.count - previousSubmissions) / elapsed
+            let presentedFPS = Double(motion.presentations.count - previousPresentations) / elapsed
+            let metal = motion.presentations.isEmpty ? "unavailable" : String(format: "%.2f", presentedFPS)
+            print(String(format: "Motion probe epoch=%.3f interval_s=%.3f pointer=%@ pointer_moved=%@ visible=%@ active_space=%@ tick_fps=%.2f draw_fps=%.2f source_fps=%.2f metal_fps=%@",
+                         epoch, elapsed, pointer, String(pointerMoved), String(visible),
+                         String(window.isOnActiveSpace), tickFPS, drawFPS, sourceFPS, metal))
+            fflush(stdout)
+        }
+        lastSample = now
+        previousTicks = motion.displayTickCount
+        previousDraws = motion.drawRequests
+        previousSubmissions = motion.submissions.count
+        previousPresentations = motion.presentations.count
+        pointerStates.removeAll(keepingCapacity: true)
+        pointerMoved = false
+    }
+    timer.resume()
+    return timer
 }
 
 let app = NSApplication.shared
@@ -159,9 +206,12 @@ guard target <= nominal else {
 }
 var phase = 0
 displayTicks.setEventHandler {
-    phase += Int(displayTicks.data) * target
+    let ticks = Int(displayTicks.data)
+    motion.displayTickCount += ticks
+    phase += ticks * target
     if phase >= nominal {
         phase %= nominal
+        motion.drawRequests += 1
         view.draw()
     }
 }
@@ -177,8 +227,14 @@ guard CVDisplayLinkCreateWithCGDisplay(displayID, &selectedLink) == kCVReturnSuc
     exit(1)
 }
 print("Display \(displayID), GPU \(device.name), mode \(modeRate) Hz, requested \(target) fps, drawable \(view.drawableSize)")
-DispatchQueue.main.asyncAfter(deadline: .now() + Double(seconds + 15)) {
-    fputs("Timed out waiting for source frames.\n", stderr)
-    exit(2)
+motion.start = CACurrentMediaTime() + 2
+let pointerProbe = ProcessInfo.processInfo.environment["AEDUX_MOTION_POINTER_PROBE"] == "1"
+    ? startPointerProbe(motion: motion, window: window, displayID: displayID) : nil
+DispatchQueue.main.asyncAfter(deadline: .now() + Double(seconds) + 2.2) {
+    pointerProbe?.cancel()
+    CVDisplayLinkStop(motionLink)
+    motion.report("Source submissions", motion.submissions)
+    motion.report("Metal presentations", motion.presentations)
+    exit(motion.submissions.isEmpty ? 2 : 0)
 }
 app.run()

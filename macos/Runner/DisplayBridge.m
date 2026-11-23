@@ -69,11 +69,14 @@
     int requestedRate = [arguments[@"frameRate"] intValue];
     int verifiedRate = [self.display refreshRateForSource:sourceID].intValue;
     int frameRate = requestedRate == 30 ? 30 : (verifiedRate == 0 ? 60 : verifiedRate);
+    BOOL diagnostics = [arguments[@"diagnostics"] boolValue];
     [self.capture startDisplay:sourceID stream:arguments[@"stream"]
                     sourceSize:sourceSize
                      resolution:[arguments[@"resolution"] intValue]
                       frameRate:frameRate
-                     diagnostics:[arguments[@"diagnostics"] boolValue]
+                    showsCursor:!diagnostics || ![arguments[@"showsCursor"] isEqual:@NO]
+               explicitInterval:diagnostics && [arguments[@"explicitInterval"] isEqual:@YES]
+                     diagnostics:diagnostics
                          result:result];
   } else if ([call.method isEqualToString:@"setResolution"]) {
     NSNumber *resolution = call.arguments;

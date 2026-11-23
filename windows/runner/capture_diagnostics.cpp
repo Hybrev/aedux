@@ -25,6 +25,10 @@ void CaptureDiagnostics::Delivered(CaptureClock::duration readback,
   conversion_ += conversion;
 }
 
+void CaptureDiagnostics::Repeated() {
+  if (enabled_) ++repeated_;
+}
+
 void CaptureDiagnostics::LogCpuFallback() {
   if (enabled_ && !fallback_logged_) {
     OutputDebugStringA("Aedux Windows capture: using CPU scaling\n");
@@ -40,7 +44,9 @@ void CaptureDiagnostics::LogInterval(AeduxFrameSize output) {
   std::ostringstream log;
   log << "Aedux Windows capture " << output.width << 'x' << output.height
       << " capture_fps=" << captured_ / elapsed.count()
-      << " delivered_fps=" << delivered_ / elapsed.count()
+      << " delivered_fps=" << (delivered_ + repeated_) / elapsed.count()
+      << " fresh_fps=" << delivered_ / elapsed.count()
+      << " repeated_fps=" << repeated_ / elapsed.count()
       << " skipped=" << skipped_;
   if (delivered_) {
     using Milliseconds = std::chrono::duration<double, std::milli>;
@@ -51,7 +57,7 @@ void CaptureDiagnostics::LogInterval(AeduxFrameSize output) {
   log << '\n';
   OutputDebugStringA(log.str().c_str());
   interval_start_ = now;
-  captured_ = delivered_ = skipped_ = 0;
+  captured_ = delivered_ = repeated_ = skipped_ = 0;
   readback_ = cpu_scaling_ = conversion_ = {};
 }
 

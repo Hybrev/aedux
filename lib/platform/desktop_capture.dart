@@ -172,6 +172,15 @@ class DesktopCapture {
           'resolution': captureResolution,
           'diagnostics': videoDiagnosticsEnabled,
           'frameRate': frameRate,
+          if (videoDiagnosticsEnabled) ...{
+            'showsCursor': const bool.fromEnvironment(
+              'AEDUX_CAPTURE_CURSOR',
+              defaultValue: true,
+            ),
+            'explicitInterval': const bool.fromEnvironment(
+              'AEDUX_EXPLICIT_CAPTURE_INTERVAL',
+            ),
+          },
         });
         // The native adapter adds the track to this existing stream.
         // ignore: deprecated_member_use
