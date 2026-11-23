@@ -257,7 +257,10 @@ void main() {
       await tester.tap(quality);
       await tester.pumpAndSettle();
       expect(find.text('Mirror stream resolution'), findsOneWidget);
-      final qualityFocus = await _focusControl(tester, find.byType(ExpansionTile));
+      final qualityFocus = await _focusControl(
+        tester,
+        find.byType(ExpansionTile),
+      );
 
       tester.view.physicalSize = const Size(712, 820);
       await tester.pumpAndSettle();
@@ -277,6 +280,7 @@ void main() {
       );
       final semantics = tester.ensureSemantics();
       try {
+        expect(find.bySemanticsLabel('Refresh USB'), findsOneWidget);
         await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
       } finally {
         semantics.dispose();
@@ -569,6 +573,46 @@ void main() {
     expect(await readReceiverDeviceName(), 'Android phone');
   });
 
+  testWidgets('USB address editor retains inline validation through reflow', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(600, 620);
+    addTearDown(tester.view.reset);
+    final receiver = ReceiverController(LocalStore(Directory.systemTemp))
+      ..selected = PairedHost(
+        HostAddress('192.0.2.1', 'a' * 64, transport: LinkTransport.usb),
+        'Test computer',
+        'test-token',
+      )
+      ..state = ReceiverState.reconnecting;
+    addTearDown(receiver.dispose);
+    await tester.pumpWidget(
+      MaterialApp(theme: aeduxTheme(), home: ReceiverPage(receiver)),
+    );
+    await tester.tap(find.text('Update USB address'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Close'), findsOneWidget);
+    final field = find.byType(TextField);
+    await tester.enterText(field, '192.0.2.256');
+    await tester.tap(find.text('Reconnect'));
+    await tester.pumpAndSettle();
+    final error = find.text('Enter the IPv4 address shown on the computer.');
+    expect(error, findsOneWidget);
+
+    tester.view.physicalSize = const Size(360, 620);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Back'), findsOneWidget);
+    expect(tester.widget<TextField>(field).controller!.text, '192.0.2.256');
+    expect(error, findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(field, findsNothing);
+    expect(receiver.selected!.host.address, '192.0.2.1');
+    expect(receiver.state, ReceiverState.reconnecting);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Offline computer nickname can be retried, saved and cleared', (
     tester,
   ) async {
@@ -723,7 +767,10 @@ void main() {
     final connect = find.text('Connect');
     expect(tester.getTopLeft(paired).dx, lessThan(370));
     expect(tester.getTopLeft(connect).dx, greaterThan(390));
-    final connectFocus = await _focusControl(tester, find.widgetWithText(CloudButton, 'Connect'));
+    final connectFocus = await _focusControl(
+      tester,
+      find.widgetWithText(CloudButton, 'Connect'),
+    );
 
     tester.view.physicalSize = const Size(390, 760);
     await tester.pumpAndSettle();
@@ -734,6 +781,7 @@ void main() {
     expect(controller.selected, same(computer));
     expect(FocusManager.instance.primaryFocus, same(connectFocus));
     final settings = find.byKey(const PageStorageKey('receiver-settings'));
+    final computers = find.byKey(const PageStorageKey('receiver-computers'));
     for (final (size, paneWidth) in [
       (const Size(599, 760), null),
       (const Size(600, 479), null),
@@ -747,6 +795,7 @@ void main() {
         expect(settings, findsNothing);
       } else {
         expect(tester.getSize(settings).width, closeTo(paneWidth, 0.1));
+        expect(tester.getTopLeft(settings).dy, tester.getTopLeft(computers).dy);
         expect(
           tester.getTopLeft(connect).dx,
           greaterThan(tester.getTopLeft(paired).dx),

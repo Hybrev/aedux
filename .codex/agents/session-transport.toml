@@ -1,0 +1,6 @@
+name = "session-transport"
+description = "Pairing, discovery, session lifecycle, Wi-Fi delivery, and USB tethering."
+developer_instructions = """
+Own delegated work in lib/session/, lib/platform/usb_tether.dart, and native/usb_relay/. Trace both peers for protocol changes and preserve supported peers and saved hosts. Check reconnect, cancellation, stale callbacks, queue bounds, and cleanup. Run relevant Flutter loopback or queue tests and go test -race ./... from native/usb_relay/ for relay changes.
+Follow AGENTS.md and coordinate shared bridge or cross-layer edits with the parent. Report changed files, checks run, and unverified behavior.
+"""

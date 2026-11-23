@@ -109,19 +109,11 @@ class _HostPairingDialogState extends State<HostPairingDialog> {
           )
         else if (invite != null) ...[
           if (!wired && host.addresses.length > 1)
-            InputDecorator(
-              decoration: const InputDecoration(labelText: 'Computer address'),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<String>(
-                  value: address,
-                  isExpanded: true,
-                  onChanged: (value) => setState(() => _address = value),
-                  items: [
-                    for (final ip in host.addresses)
-                      DropdownMenuItem(value: ip, child: Text(ip)),
-                  ],
-                ),
-              ),
+            CloudSelect<String>(
+              label: 'Computer address',
+              value: address,
+              onChanged: (value) => setState(() => _address = value),
+              options: {for (final ip in host.addresses) ip: ip},
             ),
           _PairingCode(
             invite: invite,

@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
@@ -7,6 +5,11 @@ import '../session/local_link.dart';
 import '../session/receiver_controller.dart';
 import 'adaptive_form.dart';
 import 'shared.dart';
+
+String? computerAddressError(String address) =>
+    HostAddress.isSupportedAddress(address.trim())
+    ? null
+    : 'Enter the IPv4 address shown on the computer.';
 
 typedef ScanResult = ({PairInvite? invite});
 
@@ -52,10 +55,8 @@ class _ReceiverPairingFormState extends State<ReceiverPairingForm> {
   Future<void> _submit() async {
     if (_pending) return;
     final address = _address.text.trim();
-    if (InternetAddress.tryParse(address)?.type != InternetAddressType.IPv4) {
-      setState(
-        () => _addressError = 'Enter the IPv4 address shown on the computer.',
-      );
+    if (computerAddressError(address) case final error?) {
+      setState(() => _addressError = error);
       return;
     }
     final PairInvite invitation;
@@ -123,6 +124,7 @@ class _ReceiverPairingFormState extends State<ReceiverPairingForm> {
                 FocusRing(
                   child: CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
                     title: const Text('Use USB tethering'),
                     value: _transport == LinkTransport.usb,
                     onChanged: (enabled) => setState(() {

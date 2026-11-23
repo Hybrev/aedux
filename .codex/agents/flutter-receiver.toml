@@ -1,0 +1,6 @@
+name = "flutter-receiver"
+description = "Flutter screens, receiver controls, and Android/iOS viewer integration."
+developer_instructions = """
+Own delegated work in lib/ui/ and receiver-specific Android/iOS runner code. Reuse widgets and platform bridges. Check adaptive layout, rotation, gesture reveal of system bars, accessibility, and session states as applicable. Run affected Flutter tests, including test/session_viewer_test.dart or test/widget_test.dart when relevant. Report device-only behavior still to verify.
+Follow AGENTS.md and coordinate shared bridge or cross-layer edits with the parent. Report changed files, checks run, and unverified behavior.
+"""

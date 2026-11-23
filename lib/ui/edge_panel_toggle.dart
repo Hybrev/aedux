@@ -52,7 +52,12 @@ class _EdgePanelToggleState extends State<EdgePanelToggle>
   void _move(Offset delta, Size travel) {
     _horizontal.value =
         (_horizontal.value + delta.dx / math.max(1, travel.width)).clamp(0, 1);
-    setState(() => _height = (_height + delta.dy / math.max(1, travel.height)).clamp(0, 1));
+    setState(
+      () => _height = (_height + delta.dy / math.max(1, travel.height)).clamp(
+        0,
+        1,
+      ),
+    );
   }
 
   void _dock(double velocity, double width) {
@@ -99,15 +104,19 @@ class _EdgePanelToggleState extends State<EdgePanelToggle>
             color: Colors.white,
             radius: 24,
             child: IconButton.filled(
-              focusNode: widget.focusNode,
               tooltip: 'Show session controls',
+              focusNode: widget.focusNode,
               style: IconButton.styleFrom(
                 backgroundColor: Colors.white,
                 foregroundColor: charcoal,
                 minimumSize: const Size(48, 48),
+                iconSize: 18,
               ),
               onPressed: widget.onPressed,
-              icon: const Icon(Icons.tune),
+              icon: const Icon(
+                Icons.tune,
+                semanticLabel: 'Show session controls',
+              ),
             ),
           ),
         ),
@@ -115,7 +124,9 @@ class _EdgePanelToggleState extends State<EdgePanelToggle>
       builder: (context, child) => Stack(
         children: [
           Positioned(
-            left: widget.insets.left + _horizontal.value.clamp(0, 1) * travel.width,
+            left:
+                widget.insets.left +
+                _horizontal.value.clamp(0, 1) * travel.width,
             top: widget.insets.top + _height * travel.height,
             width: _extent,
             height: _extent,

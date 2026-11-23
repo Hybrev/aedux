@@ -80,7 +80,7 @@ Future<Json> readJson(Stream<List<int>> stream) async {
 
 class HostAddress {
   HostAddress(this.address, this.pin, {this.transport = LinkTransport.lan}) {
-    if (InternetAddress.tryParse(address)?.type != InternetAddressType.IPv4 ||
+    if (!isSupportedAddress(address) ||
         !RegExp(r'^(?:[a-f0-9]{16}|[a-f0-9]{64})$').hasMatch(pin)) {
       throw const LinkException('Check the computer address and pairing code.');
     }
@@ -89,6 +89,9 @@ class HostAddress {
   final String address;
   final String pin;
   final LinkTransport transport;
+
+  static bool isSupportedAddress(String address) =>
+      InternetAddress.tryParse(address)?.type == InternetAddressType.IPv4;
 }
 
 class PairInvite {

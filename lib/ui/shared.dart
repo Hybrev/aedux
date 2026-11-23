@@ -78,18 +78,97 @@ class CloudIconButton extends StatelessWidget {
   Widget build(BuildContext context) => FocusRing(
     color: dark ? Colors.white : charcoal,
     child: IconButton(
-      focusNode: focusNode,
       tooltip: label,
+      focusNode: focusNode,
       onPressed: onPressed,
       style: IconButton.styleFrom(
         foregroundColor: dark ? Colors.white : charcoal,
+        backgroundColor: dark ? graphite : mist,
         minimumSize: const Size.square(48),
         iconSize: 18,
         visualDensity: VisualDensity.standard,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
-      icon: Icon(icon),
+      icon: Icon(icon, semanticLabel: label),
     ),
   );
+}
+
+class CloudSelect<T> extends StatelessWidget {
+  const CloudSelect({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.options,
+    required this.onChanged,
+    this.placeholder,
+  });
+
+  final String label;
+  final T? value;
+  final Map<T, String> options;
+  final ValueChanged<T>? onChanged;
+  final String? placeholder;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget selected(String text) => ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 48),
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        heightFactor: 1,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 4,
+              children: [
+                Text(label, style: Theme.of(context).textTheme.labelLarge),
+                Text(text),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    return FocusRing(
+      child: Material(
+        color: CloudSurfaces.of(context).selected,
+        borderRadius: BorderRadius.circular(10),
+        child: DropdownButtonHideUnderline(
+          child: DropdownButton<T>(
+            value: value,
+            hint: placeholder == null ? null : selected(placeholder!),
+            isExpanded: true,
+            itemHeight: null,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            borderRadius: BorderRadius.circular(10),
+            icon: const Icon(Icons.expand_more, size: 18),
+            onChanged: onChanged == null
+                ? null
+                : (option) {
+                    if (option != null) onChanged!(option);
+                  },
+            selectedItemBuilder: (_) => options.values.map(selected).toList(),
+            items: [
+              for (final MapEntry(key: option, value: name) in options.entries)
+                DropdownMenuItem(
+                  value: option,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(name),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class SetupPage extends StatelessWidget {
@@ -507,6 +586,10 @@ class DisplayModePicker extends StatelessWidget {
                   expandedInsets: vertical ? null : EdgeInsets.zero,
                   selectedIcon: const Icon(Icons.check, size: 18),
                   segments: [
+                    const ButtonSegment(
+                      value: DisplayMode.mirror,
+                      label: Text('Mirror'),
+                    ),
                     ButtonSegment(
                       value: DisplayMode.extend,
                       label: const Text('Extend'),
@@ -514,10 +597,6 @@ class DisplayModePicker extends StatelessWidget {
                       icon: canExtend
                           ? null
                           : const Icon(Icons.block, size: 18),
-                    ),
-                    const ButtonSegment(
-                      value: DisplayMode.mirror,
-                      label: Text('Mirror'),
                     ),
                   ],
                   selected: {mode},

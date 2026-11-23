@@ -254,7 +254,7 @@ class _SessionViewerState extends State<SessionViewer> {
         widget.transport == LinkTransport.usb
             ? 'Reconnect the USB cable.'
             : 'Trying to restore the stream',
-      ReceiverState.failed => null,
+      ReceiverState.failed => _panelVisible ? null : status,
       ReceiverState.idle => 'Screen sharing ended.',
       ReceiverState.connected =>
         widget.stream == null ? 'Waiting for video…' : null,
@@ -282,7 +282,7 @@ class _SessionViewerState extends State<SessionViewer> {
           ? BorderRadius.circular(8)
           : BorderRadius.zero,
       child: ColoredBox(
-        color: surfaces.viewerStage,
+        color: surfaces.viewer,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -291,19 +291,28 @@ class _SessionViewerState extends State<SessionViewer> {
                 excluding: stageMessage != null || failed,
                 child: stream,
               ),
-            if (failed) ColoredBox(color: surfaces.viewerStage),
+            if (failed || stageMessage != null)
+              ColoredBox(color: surfaces.viewer),
             if (stageMessage != null)
-              ColoredBox(
-                color: surfaces.viewerStage,
-                child: Center(
-                  child: SingleChildScrollView(
-                    primary: false,
-                    padding: const EdgeInsets.all(16),
-                    child: Text(
-                      stageMessage,
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodyMedium
-                          ?.copyWith(color: Colors.white),
+              Center(
+                child: AspectRatio(
+                  aspectRatio: 16 / 9,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: surfaces.viewerStage,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Center(
+                      child: SingleChildScrollView(
+                        primary: false,
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          stageMessage,
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(color: Colors.white),
+                        ),
+                      ),
                     ),
                   ),
                 ),

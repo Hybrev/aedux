@@ -86,6 +86,7 @@ class _ReceiverLayoutState extends State<ReceiverLayout> {
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: _inset),
                       child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         spacing: _inset,
                         children: [
                           Expanded(flex: wide ? 3 : 1, child: computers),
@@ -96,6 +97,7 @@ class _ReceiverLayoutState extends State<ReceiverLayout> {
                   ),
                 )
               : Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     SizedBox(
                       width: rtl ? hinge.right : hinge.left,

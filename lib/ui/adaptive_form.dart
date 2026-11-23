@@ -173,7 +173,10 @@ class FormFieldInput extends StatelessWidget {
             enabled: enabled,
             onChanged: onChanged,
             onSubmitted: onSubmit == null ? null : (_) => onSubmit!(),
-            decoration: InputDecoration(errorText: error),
+            decoration: InputDecoration(
+              errorText: error,
+              errorStyle: Theme.of(context).textTheme.bodySmall,
+            ),
           ),
         ),
       ),

@@ -224,34 +224,20 @@ class _HostSettings extends StatelessWidget {
               if (!host.canExtend)
                 const Text('This computer supports Mirror only.'),
               if (host.displays.isNotEmpty)
-                InputDecorator(
-                  decoration: const InputDecoration(
-                    labelText: 'Mirror display',
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value:
-                          host.displays.any(
-                            (display) => display.id == host.mirrorSource,
-                          )
-                          ? host.mirrorSource
-                          : null,
-                      hint: const Text('Default display'),
-                      isExpanded: true,
-                      itemHeight: null,
-                      onChanged: host.busy ? null : host.selectMirrorSource,
-                      items: [
-                        for (final display in host.displays)
-                          DropdownMenuItem(
-                            value: display.id,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 8),
-                              child: Text(display.name),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
+                CloudSelect<String>(
+                  label: 'Mirror display',
+                  value:
+                      host.displays.any(
+                        (display) => display.id == host.mirrorSource,
+                      )
+                      ? host.mirrorSource
+                      : null,
+                  placeholder: 'Default display',
+                  onChanged: host.busy ? null : host.selectMirrorSource,
+                  options: {
+                    for (final display in host.displays)
+                      display.id: display.name,
+                  },
                 ),
               _ExtendMonitorSettings(host),
               Align(
@@ -297,12 +283,20 @@ class _StreamQuality extends StatelessWidget {
         tilePadding: EdgeInsets.zero,
         shape: const Border(),
         collapsedShape: const Border(),
-        title: const SectionHeading('Stream quality'),
-        subtitle: Text(
-          host.resolutionUnsaved || host.extendQualityUnsaved
-              ? '$summary · Unsaved changes'
-              : summary,
-          style: type.bodySmall,
+        title: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 4,
+          children: [
+            const SectionHeading('Stream quality'),
+            Text(
+              host.resolutionUnsaved || host.extendQualityUnsaved
+                  ? '$summary · Unsaved changes'
+                  : summary,
+              style: type.bodySmall,
+            ),
+          ],
         ),
         children: [
           const SizedBox(height: 16),
@@ -393,31 +387,18 @@ class _UsbAdapterSettings extends StatelessWidget {
         if (usb.adapters.isEmpty)
           const Text('Enable USB tethering on your phone.')
         else
-          InputDecorator(
-            decoration: const InputDecoration(labelText: 'USB adapter'),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                value: selected,
-                hint: const Text('Select an adapter'),
-                isExpanded: true,
-                onChanged: host.busy || host.pairing != null
-                    ? null
-                    : (id) {
-                        if (id != null) host.refreshUsbAdapters(selection: id);
-                      },
-                items: [
-                  const DropdownMenuItem(value: '', child: Text('Off')),
-                  for (final adapter in usb.adapters)
-                    DropdownMenuItem(
-                      value: adapter.id,
-                      child: Text(
-                        '${adapter.name} · ${adapter.address}',
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                ],
-              ),
-            ),
+          CloudSelect<String>(
+            label: 'USB adapter',
+            value: selected,
+            placeholder: 'Select an adapter',
+            onChanged: host.busy || host.pairing != null
+                ? null
+                : (id) => host.refreshUsbAdapters(selection: id),
+            options: {
+              '': 'Off',
+              for (final adapter in usb.adapters)
+                adapter.id: '${adapter.name} · ${adapter.address}',
+            },
           ),
         if (usb.error case final message?)
           StatusText(message, icon: Icons.info_outline),
@@ -464,33 +445,19 @@ class _ExtendMonitorSettings extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 8,
       children: [
-        InputDecorator(
-          decoration: InputDecoration(
-            labelText: 'Extend monitor size',
-            enabled: enabled,
-          ),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<bool>(
-              value: custom != null,
-              isExpanded: true,
-              onChanged: enabled
-                  ? (useCustom) {
-                      if (useCustom == true) {
-                        _editSize(context);
-                      } else if (useCustom == false) {
-                        host.saveExtendSize(null);
-                      }
-                    }
-                  : null,
-              items: const [
-                DropdownMenuItem(
-                  value: false,
-                  child: Text('Match client display'),
-                ),
-                DropdownMenuItem(value: true, child: Text('Custom size')),
-              ],
-            ),
-          ),
+        CloudSelect<bool>(
+          label: 'Extend monitor size',
+          value: custom != null,
+          onChanged: enabled
+              ? (useCustom) {
+                  if (useCustom) {
+                    _editSize(context);
+                  } else {
+                    host.saveExtendSize(null);
+                  }
+                }
+              : null,
+          options: const {false: 'Match client display', true: 'Custom size'},
         ),
         if (custom != null)
           Align(
@@ -621,45 +588,21 @@ class _StreamResolutionSelector extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 8,
       children: [
-        Semantics(
+        CloudSelect<StreamResolution>(
           label: label,
-          child: InputDecorator(
-            decoration: InputDecoration(labelText: label, enabled: enabled),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<StreamResolution>(
-                value: selected,
-                isExpanded: true,
-                itemHeight: null,
-                onChanged: enabled
-                    ? (resolution) {
-                        if (resolution != null) {
-                          select(resolution);
-                        }
-                      }
-                    : null,
-                items: [
-                  for (final resolution in presets)
-                    DropdownMenuItem(
-                      value: resolution,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        child: Text(
-                          extend
-                              ? switch (resolution) {
-                                  StreamResolution.p1080 => 'Smooth (1080p)',
-                                  StreamResolution.p720 =>
-                                    'Lower bandwidth (720p)',
-                                  StreamResolution.native => 'Native',
-                                  StreamResolution.p540 => '540p',
-                                }
-                              : '${resolution.lines}p',
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
+          value: selected,
+          onChanged: enabled ? select : null,
+          options: {
+            for (final resolution in presets)
+              resolution: extend
+                  ? switch (resolution) {
+                      StreamResolution.p1080 => 'Smooth (1080p)',
+                      StreamResolution.p720 => 'Lower bandwidth (720p)',
+                      StreamResolution.native => 'Native',
+                      StreamResolution.p540 => '540p',
+                    }
+                  : '${resolution.lines}p',
+          },
         ),
         if (updating || error != null)
           Semantics(

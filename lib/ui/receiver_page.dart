@@ -191,7 +191,9 @@ class _ReceiverPageState extends State<ReceiverPage> {
                     ? 'No devices found'
                     : 'No new computers',
                 icon: Icons.desktop_windows_outlined,
-                detail: 'Use the same Wi-Fi network.',
+                detail: receiver.known.isEmpty
+                    ? 'Use the same Wi-Fi network.'
+                    : null,
               ),
             for (final host in nearby)
               DeviceRow(
@@ -246,24 +248,14 @@ class _ConnectionSettings extends StatelessWidget {
       spacing: 16,
       children: [
         if (computer.alternate != null)
-          InputDecorator(
-            decoration: const InputDecoration(labelText: 'Connection'),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<LinkTransport>(
-                isExpanded: true,
-                value: computer.host.transport,
-                onChanged: (transport) {
-                  if (transport != null) receiver.selectTransport(transport);
-                },
-                items: [
-                  for (final transport in LinkTransport.values)
-                    DropdownMenuItem(
-                      value: transport,
-                      child: Text(transport.label),
-                    ),
-                ],
-              ),
-            ),
+          CloudSelect<LinkTransport>(
+            label: 'Connection',
+            value: computer.host.transport,
+            onChanged: receiver.selectTransport,
+            options: {
+              for (final transport in LinkTransport.values)
+                transport: transport.label,
+            },
           ),
         DisplayModePicker(
           mode: receiver.mode,
@@ -278,6 +270,7 @@ class _ConnectionSettings extends StatelessWidget {
             CloudButton(
               variant: CloudButtonVariant.secondary,
               onPressed: onEditNickname,
+              icon: const Icon(Icons.edit_outlined, size: 18),
               child: const Text('Edit nickname'),
             ),
             CloudButton(
@@ -394,6 +387,10 @@ class _UsbAddressDialogState extends State<_UsbAddressDialog> {
 
   Future<void> _apply() async {
     if (_saving) return;
+    if (computerAddressError(_address.text) case final error?) {
+      setState(() => _error = error);
+      return;
+    }
     setState(() {
       _saving = true;
       _error = null;
