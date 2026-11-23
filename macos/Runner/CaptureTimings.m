@@ -6,7 +6,8 @@
 #include <os/log.h>
 #include <stdlib.h>
 
-enum { kIntervalSeconds = 2, kTimingSamples = 512 };
+enum { kSecondBuckets = 2, kTimingSamples = 512 };
+static const double kIntervalSeconds = (double)kSecondBuckets;
 
 typedef struct {
   double values[kTimingSamples];
@@ -42,7 +43,7 @@ static void AppendTiming(NSMutableString *log, NSString *label, CaptureTimingSam
 @implementation CaptureTimings {
   CMTime _intervalStart;
   unsigned int _frameCount;
-  unsigned int _framesPerSecond[kIntervalSeconds];
+  unsigned int _framesPerSecond[kSecondBuckets];
   unsigned int _callbackCount;
   unsigned int _acceptedCount;
   unsigned int _mismatchCount;
@@ -69,7 +70,7 @@ static void AppendTiming(NSMutableString *log, NSString *label, CaptureTimingSam
   double elapsed = CMTimeGetSeconds(CMTimeSubtract(arrival, _intervalStart));
   if (elapsed >= kIntervalSeconds) {
     unsigned int minimum = _framesPerSecond[0];
-    for (size_t i = 0; i < kIntervalSeconds; i++) {
+    for (size_t i = 0; i < kSecondBuckets; i++) {
       minimum = MIN(minimum, _framesPerSecond[i]);
       _framesPerSecond[i] = 0;
     }
