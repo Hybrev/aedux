@@ -152,6 +152,7 @@ class DesktopCapture {
         );
       }
       final stream = await createLocalMediaStream('aedux-desktop');
+      final desktop = _MacDesktop(stream, remove);
       try {
         await _channel.invokeMethod<void>('startCapture', {
           'display': sourceId,
@@ -170,6 +171,7 @@ class DesktopCapture {
           );
         }
       } catch (_) {
+        desktop._detachDimensions();
         try {
           await _channel.invokeMethod<void>('stopCapture');
         } finally {
@@ -177,7 +179,7 @@ class DesktopCapture {
         }
         rethrow;
       }
-      return _MacDesktop(stream, remove);
+      return desktop;
     } on MissingPluginException {
       if (created) await _remove();
       throw _displayBridgeUnavailable;
@@ -228,6 +230,7 @@ const _displayBridgeUnavailable = LinkException(
 );
 
 abstract interface class CapturedDesktop {
+  ValueListenable<CaptureDimensions?>? get dimensions;
   Future<HostPeer> connect(String offer, {RelayCredentials? relay});
   Future<void> setResolution(StreamResolution resolution);
   Future<void> close();
@@ -241,6 +244,9 @@ class HostPeer {
 
 class _WindowsDesktop implements CapturedDesktop {
   _WindowsDesktop(this.removeDisplay);
+
+  @override
+  ValueListenable<CaptureDimensions?>? get dimensions => null;
 
   final Future<void> Function()? removeDisplay;
   bool _closed = false;
@@ -331,7 +337,40 @@ class _WindowsDesktop implements CapturedDesktop {
 }
 
 class _MacDesktop implements CapturedDesktop {
-  _MacDesktop(this.stream, this.removeDisplay);
+  _MacDesktop(this.stream, this.removeDisplay) {
+    if (_streams.isEmpty) _channel.setMethodCallHandler(_handleDisplayEvent);
+    _streams[stream.id] = this;
+  }
+
+  static final _streams = <String, _MacDesktop>{};
+
+  static Future<void> _handleDisplayEvent(MethodCall call) async {
+    if (call.method != 'captureDimensionsChanged') return;
+    final data = call.arguments;
+    if (data is! Map) return;
+    final desktop = _streams[data['streamId']];
+    if (desktop == null) return;
+    final monitor = DisplaySize.fromCapture(
+      data['monitorWidth'],
+      data['monitorHeight'],
+    );
+    final video = DisplaySize.fromCapture(
+      data['videoWidth'],
+      data['videoHeight'],
+    );
+    if (monitor != null && video != null) {
+      desktop.dimensions.value = (monitor: monitor, video: video);
+    }
+  }
+
+  @override
+  final ValueNotifier<CaptureDimensions?> dimensions = ValueNotifier(null);
+
+  void _detachDimensions() {
+    _streams.remove(stream.id);
+    if (_streams.isEmpty) _channel.setMethodCallHandler(null);
+    dimensions.dispose();
+  }
 
   final MediaStream stream;
   final Future<void> Function()? removeDisplay;
@@ -402,6 +441,7 @@ class _MacDesktop implements CapturedDesktop {
 
   @override
   Future<void> close() async {
+    _detachDimensions();
     try {
       await _channel.invokeMethod<void>('stopCapture');
       for (final track in stream.getTracks()) {

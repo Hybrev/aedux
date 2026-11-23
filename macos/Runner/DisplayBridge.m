@@ -23,6 +23,9 @@
   FlutterMethodChannel *channel = [FlutterMethodChannel
       methodChannelWithName:@"aedux/display"
             binaryMessenger:messenger];
+  bridge.capture.dimensionsChanged = ^(NSDictionary *dimensions) {
+    [channel invokeMethod:@"captureDimensionsChanged" arguments:dimensions];
+  };
   [channel setMethodCallHandler:^(FlutterMethodCall *call, FlutterResult result) {
     [bridge handle:call result:result];
   }];

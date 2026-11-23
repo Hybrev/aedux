@@ -45,6 +45,7 @@ static void AppendTiming(NSMutableString *log, NSString *label, CaptureTimingSam
   unsigned int _framesPerSecond[kIntervalSeconds];
   unsigned int _callbackCount;
   unsigned int _acceptedCount;
+  unsigned int _mismatchCount;
   unsigned int _idleCount;
   unsigned int _blankCount;
   unsigned int _inactiveCount;
@@ -73,9 +74,9 @@ static void AppendTiming(NSMutableString *log, NSString *label, CaptureTimingSam
     }
     NSMutableString *log = [NSMutableString stringWithFormat:
         @"Aedux macOS capture %zux%zu callback_fps=%.1f accepted_fps=%.1f handoff_fps=%.1f min_handoffs_per_second=%u "
-         "idle=%u blank=%u suspended_or_stopped=%u pool_stalls=%u replaced_frames=%u",
+         "idle=%u blank=%u suspended_or_stopped=%u pool_stalls=%u replaced_frames=%u size_mismatches=%u",
         width, height, _callbackCount / elapsed, _acceptedCount / elapsed, _frameCount / elapsed, minimum,
-        _idleCount, _blankCount, _inactiveCount, _poolStalls, _replacedCount];
+        _idleCount, _blankCount, _inactiveCount, _poolStalls, _replacedCount, _mismatchCount];
     AppendTiming(log, @"handoff_gap", &_handoffGaps);
     AppendTiming(log, @"display_to_callback", &_displayToCallback);
     AppendTiming(log, @"callback_to_webrtc", &_callbackToWebRTC);
@@ -84,6 +85,7 @@ static void AppendTiming(NSMutableString *log, NSString *label, CaptureTimingSam
     _frameCount = 0;
     _callbackCount = 0;
     _acceptedCount = 0;
+    _mismatchCount = 0;
     _idleCount = 0;
     _blankCount = 0;
     _inactiveCount = 0;
@@ -98,6 +100,10 @@ static void AppendTiming(NSMutableString *log, NSString *label, CaptureTimingSam
     case SCFrameStatusStopped: _inactiveCount++; break;
     default: break;
   }
+}
+
+- (void)mismatchedFrame {
+  _mismatchCount++;
 }
 
 - (void)acceptedFrame {

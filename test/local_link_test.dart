@@ -7,6 +7,7 @@ import 'package:aedux/session/display_size.dart';
 import 'package:aedux/session/host_service.dart';
 import 'package:aedux/session/local_link.dart';
 import 'package:aedux/session/peer.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class TestCapture extends DesktopCapture {
@@ -46,6 +47,8 @@ class TestCapture extends DesktopCapture {
 }
 
 class TestDesktop implements CapturedDesktop {
+  @override
+  final ValueNotifier<CaptureDimensions?> dimensions = ValueNotifier(null);
   int openedPeers = 0;
   int closedPeers = 0;
   int closedDisplays = 0;
@@ -608,7 +611,24 @@ void main() {
       expect(host.activeExtendDisplay!.video.toString(), '1280 × 576');
       expect(capture.starts, 1);
       expect(capture.desktop.closedDisplays, 0);
+
+      final applied = (
+        monitor: DisplaySize.fromCapture(1440, 3200)!,
+        video: DisplaySize.fromCapture(576, 1280)!,
+      );
+      var notifications = 0;
+      void onResize() => notifications++;
+      host.addListener(onResize);
+      capture.desktop.dimensions.value = applied;
+      expect(notifications, 1);
+      expect(host.activeExtendDisplay!.monitor, applied.monitor);
+      expect(host.activeExtendDisplay!.video, applied.video);
+      expect(await store.read('extend-video'), {'resolution': 720});
       await host.endSession();
+      final afterEnd = notifications;
+      capture.desktop.dimensions.value = null;
+      expect(notifications, afterEnd);
+      host.removeListener(onResize);
 
       await host.saveExtendSize(
         DisplaySize.parse({'width': 1440, 'height': 3200}),

@@ -31,7 +31,16 @@ class HostSessions {
   String? get connectedDevice => _session?.name;
   DisplayMode? get activeMode => _session?.mode;
   LinkTransport get activeTransport => _session?.transport ?? LinkTransport.lan;
-  ExtendDisplay? get activeExtendDisplay => _session?.extendDisplay;
+  ExtendDisplay? get activeExtendDisplay {
+    final display = _session?.extendDisplay;
+    final dimensions = _session?.desktop.dimensions?.value;
+    if (display == null || dimensions == null) return display;
+    return ExtendDisplay.applied(
+      dimensions,
+      fallbackReason: display.fallbackReason,
+    );
+  }
+
   CapturedDesktop? get desktop => _session?.desktop;
   bool get busy => _attempt != null || _ending != null;
   bool get ownsResources => _session != null || _usbReservation != null;
@@ -61,6 +70,7 @@ class HostSessions {
     _attempt?.cancelled = true;
     final session = _session;
     if (session == null) return _ending ?? Future.value();
+    session.desktop.dimensions?.removeListener(_notify);
     _session = null;
     final ending = _ending = Future<void>.microtask(
       () => _closeSession(session),
@@ -321,6 +331,9 @@ class HostSessions {
         peer,
         DateTime.now().add(leaseDuration),
       );
+      if (existing == null && mode == DisplayMode.extend) {
+        source.dimensions?.addListener(_notify);
+      }
       attached = true;
       desktop = null;
       peer = null;

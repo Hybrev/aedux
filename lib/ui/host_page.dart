@@ -279,6 +279,7 @@ class _StreamQuality extends StatelessWidget {
     ].join(' · ');
     return FocusRing(
       child: ExpansionTile(
+        key: const PageStorageKey('host-stream-quality'),
         controller: controller,
         tilePadding: EdgeInsets.zero,
         shape: const Border(),
@@ -351,7 +352,7 @@ class _ActiveSession extends StatelessWidget {
           _StreamResolutionSelector(host, extend: true),
         if (display.fallbackReason case final reason?)
           StatusText(
-            'Using a 1920 × 1080 monitor. $reason',
+            'Started with a 1920 × 1080 monitor. $reason',
             icon: Icons.info_outline,
           ),
       ],

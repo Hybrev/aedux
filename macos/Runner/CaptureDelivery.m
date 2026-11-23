@@ -35,24 +35,44 @@ static CMTime SampleDisplayTime(CMSampleBufferRef sample) {
   size_t _width;
   size_t _height;
   CMSampleBufferRef _pending;
-  SCStreamConfiguration *_pendingConfiguration;
+  SCStreamConfiguration *_configuration;
+  SCStreamConfiguration *_expectedConfiguration;
   CMTime _pendingArrival;
   id _poolObserver;
 }
 
 - (instancetype)initWithDelegate:(id<RTCVideoCapturerDelegate>)delegate
                            queue:(dispatch_queue_t)queue
+                   configuration:(SCStreamConfiguration *)configuration
                   detachSurfaces:(BOOL)detachSurfaces
                      diagnostics:(BOOL)diagnostics {
   if ((self = [super init])) {
     _capturer = [[RTCVideoCapturer alloc] initWithDelegate:delegate];
     _queue = queue;
+    _configuration = configuration;
     _detachSurfaces = detachSurfaces;
     _timings = diagnostics ? [[CaptureTimings alloc] init] : nil;
     _poolLimit = @{(__bridge NSString *)kCVPixelBufferPoolAllocationThresholdKey: @4};
     _active = YES;
   }
   return self;
+}
+
+// Enqueue before asking ScreenCaptureKit to resize. Sample callbacks use this same queue.
+- (void)expectConfiguration:(SCStreamConfiguration *)configuration {
+  dispatch_async(_queue, ^{
+    self->_expectedConfiguration = configuration;
+  });
+}
+
+- (void)restoreConfiguration:(SCStreamConfiguration *)configuration {
+  dispatch_async(_queue, ^{
+    self->_expectedConfiguration = nil;
+    if (self->_configuration != configuration) {
+      [self discardPending];
+      self->_configuration = configuration;
+    }
+  });
 }
 
 - (void)deactivate {
@@ -65,7 +85,6 @@ static CMTime SampleDisplayTime(CMSampleBufferRef sample) {
 - (void)discardPending {
   if (_pending != NULL) CFRelease(_pending);
   _pending = NULL;
-  _pendingConfiguration = nil;
 }
 
 - (void)stopObservingPool {
@@ -122,32 +141,45 @@ static CMTime SampleDisplayTime(CMSampleBufferRef sample) {
   return status;
 }
 
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample
+        ofType:(SCStreamOutputType)type {
+  if (type == SCStreamOutputTypeScreen) [self submitSample:sample];
+}
+
 - (void)submitSample:(CMSampleBufferRef)sample {
   if (!self.active) return;
-  SCStreamConfiguration *configuration = self.configuration;
   BOOL valid = CMSampleBufferIsValid(sample);
   NSNumber *status = valid ? SampleMetadata(sample)[SCStreamFrameInfoStatus] : nil;
   CMTime arrival = kCMTimeInvalid;
   if (_timings != nil) {
     arrival = CMClockGetTime(CMClockGetHostTimeClock());
-    [_timings callbackAt:arrival status:status width:configuration.width height:configuration.height];
+    [_timings callbackAt:arrival status:status width:_configuration.width height:_configuration.height];
   }
   if (!valid || !CMTIME_IS_NUMERIC(CMSampleBufferGetPresentationTimeStamp(sample))) return;
   CVPixelBufferRef image = CMSampleBufferGetImageBuffer(sample);
-  if (image == NULL || CVPixelBufferGetWidth(image) != configuration.width ||
-      CVPixelBufferGetHeight(image) != configuration.height) return;
+  if (image == NULL) return;
 
   if (status != nil && (status.integerValue == SCFrameStatusIdle ||
                         status.integerValue == SCFrameStatusSuspended ||
                         status.integerValue == SCFrameStatusStopped)) return;
 
+  size_t width = CVPixelBufferGetWidth(image);
+  size_t height = CVPixelBufferGetHeight(image);
+  if (_expectedConfiguration != nil && width == _expectedConfiguration.width &&
+      height == _expectedConfiguration.height) {
+    [self discardPending];
+    _configuration = _expectedConfiguration;
+    _expectedConfiguration = nil;
+  } else if (width != _configuration.width || height != _configuration.height) {
+    [_timings mismatchedFrame];
+    return;
+  }
   [_timings acceptedFrame];
   if (_pending != NULL) {
     CFRelease(_pending);
     [_timings replacedPendingFrame];
   }
   _pending = (CMSampleBufferRef)CFRetain(sample);
-  _pendingConfiguration = configuration;
   _pendingArrival = arrival;
   [self deliverPending];
 }
@@ -157,8 +189,7 @@ static CMTime SampleDisplayTime(CMSampleBufferRef sample) {
     if (_pending == NULL) return;
     CMSampleBufferRef sample = _pending;
     CVPixelBufferRef image = CMSampleBufferGetImageBuffer(sample);
-    SCStreamConfiguration *configuration = _pendingConfiguration;
-    if (!self.active || configuration != self.configuration) {
+    if (!self.active) {
       [self discardPending];
       return;
     }
@@ -187,7 +218,7 @@ static CMTime SampleDisplayTime(CMSampleBufferRef sample) {
                                                     timeStampNs:CMTimeConvertScale(
                                                         timestamp, NSEC_PER_SEC,
                                                         kCMTimeRoundingMethod_Default).value];
-    if (!self.active || configuration != self.configuration) return;
+    if (!self.active) return;
     [_capturer.delegate capturer:_capturer didCaptureVideoFrame:frame];
     if (_timings != nil) {
       [_timings recordDisplayed:displayed arrival:_pendingArrival

@@ -1,6 +1,7 @@
 #import <FlutterMacOS/FlutterMacOS.h>
 
 @interface MacScreenCapture : NSObject
+@property(nonatomic, copy) void (^dimensionsChanged)(NSDictionary *dimensions);
 - (void)startDisplay:(NSString *)displayID
               stream:(NSString *)streamID
           sourceSize:(CGSize)sourceSize

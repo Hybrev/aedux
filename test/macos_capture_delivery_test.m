@@ -62,9 +62,9 @@ int main(void) {
   @autoreleasepool {
     dispatch_queue_t queue = dispatch_queue_create("aedux.delivery.test", DISPATCH_QUEUE_SERIAL);
     FrameSink *sink = [[FrameSink alloc] init];
+    SCStreamConfiguration *initial = Configuration(18, 10);
     CaptureDelivery *delivery = [[CaptureDelivery alloc]
-        initWithDelegate:sink queue:queue detachSurfaces:YES diagnostics:NO];
-    delivery.configuration = Configuration(18, 10);
+        initWithDelegate:sink queue:queue configuration:initial detachSurfaces:YES diagnostics:NO];
     dispatch_sync(queue, ^{
       for (int64_t index = 1; index <= 6; ++index) Submit(delivery, 18, 10, index);
       assert(sink.frames.count == 4);
@@ -78,7 +78,7 @@ int main(void) {
       assert(sink.frames.count == 4);
       assert(sink.frames.lastObject.timeStampNs == 6 * NSEC_PER_SEC);
       Submit(delivery, 18, 10, 7);
-      delivery.configuration = Configuration(32, 18);
+      [delivery expectConfiguration:Configuration(32, 18)];
       Submit(delivery, 18, 10, 8);
       assert(sink.frames.count == 4);
     });
@@ -86,6 +86,8 @@ int main(void) {
     dispatch_sync(queue, ^{
       assert(sink.frames.count == 4);
       for (int64_t index = 9; index <= 13; ++index) Submit(delivery, 32, 18, index);
+      assert(sink.frames.count == 8);
+      Submit(delivery, 18, 10, 14);
       assert(sink.frames.count == 8);
       assert(sink.frames.lastObject.width == 32);
       assert(sink.frames.lastObject.timeStampNs == 12 * NSEC_PER_SEC);
@@ -97,10 +99,40 @@ int main(void) {
       Submit(delivery, 32, 18, 14);
       assert(sink.frames.count == 7);
     });
+    CaptureDelivery *mirror = [[CaptureDelivery alloc]
+        initWithDelegate:sink queue:queue configuration:initial detachSurfaces:NO diagnostics:NO];
+    SCStreamConfiguration *target = Configuration(32, 18);
+    [mirror expectConfiguration:target];
+    dispatch_sync(queue, ^{
+      [sink.frames removeAllObjects];
+      Submit(mirror, 18, 10, 1);
+      Submit(mirror, 32, 18, 2);
+      Submit(mirror, 18, 10, 3);
+      assert(sink.frames.count == 2 && sink.frames.lastObject.timeStampNs == 2 * NSEC_PER_SEC);
+    });
+
+    // A failed native update can arrive after the first frame at the proposed size.
+    [mirror restoreConfiguration:initial];
+    dispatch_sync(queue, ^{
+      Submit(mirror, 32, 18, 4);
+      Submit(mirror, 18, 10, 5);
+      assert(sink.frames.count == 3 && sink.frames.lastObject.width == 18);
+    });
+
+    // Supersede an idle target. No callback at the intermediate size is required.
+    [mirror expectConfiguration:target];
+    [mirror expectConfiguration:Configuration(40, 20)];
+    dispatch_sync(queue, ^{
+      Submit(mirror, 32, 18, 6);
+      Submit(mirror, 18, 10, 7);
+      Submit(mirror, 40, 20, 8);
+      Submit(mirror, 18, 10, 9);
+      assert(sink.frames.count == 5 && sink.frames.lastObject.timeStampNs == 8 * NSEC_PER_SEC);
+    });
+    [mirror deactivate];
     for (int64_t index = 15; index < 18; ++index) {
       CaptureDelivery *restart = [[CaptureDelivery alloc]
-          initWithDelegate:sink queue:queue detachSurfaces:YES diagnostics:NO];
-      restart.configuration = Configuration(18, 10);
+          initWithDelegate:sink queue:queue configuration:initial detachSurfaces:YES diagnostics:NO];
       dispatch_sync(queue, ^{
         [sink.frames removeAllObjects];
         Submit(restart, 18, 10, index);

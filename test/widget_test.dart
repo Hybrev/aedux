@@ -333,6 +333,31 @@ void main() {
         CloudButtonVariant.secondary,
       );
       expect(find.text('On your phone, choose Test computer.'), findsOneWidget);
+      final settingsPane = find.byKey(const PageStorageKey('host-settings'));
+      await tester.drag(settingsPane, const Offset(0, -400));
+      await tester.pumpAndSettle();
+      final settingsScroll = find.descendant(
+        of: settingsPane,
+        matching: find.byType(Scrollable),
+      );
+      final offset = tester
+          .state<ScrollableState>(settingsScroll)
+          .position
+          .pixels;
+      expect(offset, greaterThan(0));
+
+      host.active = true;
+      host.update();
+      await tester.pumpAndSettle();
+      expect(find.text('Session active'), findsOneWidget);
+      host.active = false;
+      host.update();
+      await tester.pumpAndSettle();
+      expect(
+        tester.state<ScrollableState>(settingsScroll).position.pixels,
+        offset,
+      );
+      expect(find.text('Mirror stream resolution'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

@@ -2,20 +2,43 @@
 #import "CaptureDelivery.h"
 #import "../../native/stream_size.h"
 
+#import <AppKit/AppKit.h>
 #import <WebRTC/WebRTC.h>
 #import <flutter_webrtc/FlutterWebRTCPlugin.h>
 #import <flutter_webrtc/LocalVideoTrack.h>
 
-@interface MacScreenCapture () <SCStreamOutput>
+@interface MacScreenCapture ()
 @property(atomic, strong) SCStream *stream;
 @property(nonatomic) NSUInteger captureGeneration;
 @property(nonatomic) BOOL lookingUpDisplay;
 @property(nonatomic) AeduxFrameSize sourceSize;
 @property(nonatomic) BOOL capturingExtend;
+@property(nonatomic) CGDirectDisplayID displayID;
+@property(nonatomic) CGSize lastBackingSize;
+@property(nonatomic, copy) NSString *streamID;
+@property(nonatomic, strong) id displayObserver;
+@property(nonatomic) int desiredResolution;
+@property(nonatomic) int appliedResolution;
+@property(nonatomic) BOOL updating;
+@property(nonatomic, strong) SCStreamConfiguration *appliedConfiguration;
 @property(nonatomic, copy) FlutterResult resolutionResult;
 @property(atomic, strong) CaptureDelivery *delivery;
 @property(nonatomic, strong) RTCVideoSource *source;
 @end
+
+static CGSize BackingSize(CGDirectDisplayID displayID) {
+  CGDisplayModeRef mode = CGDisplayCopyDisplayMode(displayID);
+  if (mode == NULL) return CGSizeZero;
+  CGSize size = CGSizeMake(CGDisplayModeGetPixelWidth(mode), CGDisplayModeGetPixelHeight(mode));
+  CGDisplayModeRelease(mode);
+  CGSize bounds = CGDisplayBounds(displayID).size;
+  if (bounds.width <= 0 || bounds.height <= 0) return CGSizeZero;
+  if ((size.width < size.height && bounds.width > bounds.height) ||
+      (size.width > size.height && bounds.width < bounds.height)) {
+    return CGSizeMake(size.height, size.width);
+  }
+  return size;
+}
 
 static SCStreamConfiguration *CaptureConfiguration(
     AeduxFrameSize size, CMTime interval) {
@@ -92,18 +115,11 @@ static FlutterError *CaptureEnded(void) {
       SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:selected
                                                         excludingWindows:@[]];
       AeduxFrameSize nativeSize = {(int)sourceSize.width, (int)sourceSize.height};
+      CGSize backing = BackingSize(selected.displayID);
       if (CGSizeEqualToSize(sourceSize, CGSizeZero)) {
-        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(selected.displayID);
-        int width = mode == NULL ? (int)selected.width : (int)CGDisplayModeGetPixelWidth(mode);
-        int height = mode == NULL ? (int)selected.height : (int)CGDisplayModeGetPixelHeight(mode);
-        if (mode != NULL) CGDisplayModeRelease(mode);
-        if ((width < height && selected.width > selected.height) ||
-            (width > height && selected.width < selected.height)) {
-          int unrotatedWidth = width;
-          width = height;
-          height = unrotatedWidth;
-        }
-        nativeSize = (AeduxFrameSize){width, height};
+        CGSize size = CGSizeEqualToSize(backing, CGSizeZero)
+            ? CGSizeMake(selected.width, selected.height) : backing;
+        nativeSize = (AeduxFrameSize){(int)size.width, (int)size.height};
       }
       AeduxFrameSize captureSize = AeduxStreamSize(nativeSize.width, nativeSize.height, resolution);
       if (captureSize.width < 2 || captureSize.height < 2) {
@@ -127,7 +143,10 @@ static FlutterError *CaptureEnded(void) {
       dispatch_queue_attr_t queueAttributes = dispatch_queue_attr_make_with_autorelease_frequency(
           DISPATCH_QUEUE_SERIAL, DISPATCH_AUTORELEASE_FREQUENCY_WORK_ITEM);
       dispatch_queue_t queue = dispatch_queue_create("aedux.screen.capture", queueAttributes);
-      if (![stream addStreamOutput:self type:SCStreamOutputTypeScreen
+      CaptureDelivery *delivery = [[CaptureDelivery alloc]
+          initWithDelegate:source queue:queue configuration:configuration
+          detachSurfaces:self.capturingExtend diagnostics:diagnostics];
+      if (![stream addStreamOutput:delivery type:SCStreamOutputTypeScreen
            sampleHandlerQueue:queue error:&outputError]) {
         self.source = nil;
         result([FlutterError errorWithCode:@"capture_output"
@@ -137,11 +156,11 @@ static FlutterError *CaptureEnded(void) {
       }
 
       self.sourceSize = nativeSize;
-      CaptureDelivery *delivery = [[CaptureDelivery alloc]
-          initWithDelegate:source queue:queue
-          detachSurfaces:self.capturingExtend
-          diagnostics:diagnostics];
-      delivery.configuration = configuration;
+      self.lastBackingSize = backing;
+      self.displayID = selected.displayID;
+      self.streamID = streamID;
+      self.desiredResolution = self.appliedResolution = resolution;
+      self.appliedConfiguration = configuration;
       self.delivery = delivery;
       self.stream = stream;
       [stream startCaptureWithCompletionHandler:^(NSError *startError) {
@@ -165,6 +184,14 @@ static FlutterError *CaptureEnded(void) {
                                                                            trackId:trackID];
           [media addVideoTrack:track];
           plugin.localTracks[trackID] = [[LocalVideoTrack alloc] initWithTrack:track];
+          __weak MacScreenCapture *weakSelf = self;
+          self.displayObserver = [NSNotificationCenter.defaultCenter
+              addObserverForName:NSApplicationDidChangeScreenParametersNotification
+              object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+                [weakSelf refreshBackingForGeneration:generation];
+              }];
+          [self publishDimensions];
+          [self refreshBackingForGeneration:generation];
           result(nil);
         });
       }];
@@ -172,41 +199,92 @@ static FlutterError *CaptureEnded(void) {
   }];
 }
 
+- (void)publishDimensions {
+  if (self.dimensionsChanged == nil) return;
+  self.dimensionsChanged(@{@"streamId": self.streamID,
+                           @"monitorWidth": @(self.sourceSize.width),
+                           @"monitorHeight": @(self.sourceSize.height),
+                           @"videoWidth": @(self.appliedConfiguration.width),
+                           @"videoHeight": @(self.appliedConfiguration.height)});
+}
+
+- (void)refreshBackingForGeneration:(NSUInteger)generation {
+  if (generation != self.captureGeneration || self.stream == nil) return;
+  CGSize size = BackingSize(self.displayID);
+  if (size.width < 2 || size.height < 2 || CGSizeEqualToSize(size, self.lastBackingSize)) return;
+  self.lastBackingSize = size;
+  self.sourceSize = (AeduxFrameSize){(int)size.width, (int)size.height};
+  [self applyDesiredSize];
+}
+
 - (void)setResolution:(int)resolution result:(FlutterResult)result {
-  SCStream *stream = self.stream;
-  CaptureDelivery *delivery = self.delivery;
-  SCStreamConfiguration *current = delivery.configuration;
-  if (stream == nil || current == nil || self.resolutionResult != nil ||
-      !(AeduxValidResolution(resolution) ||
-        (self.capturingExtend && resolution == AEDUX_NATIVE_RESOLUTION))) {
+  if (self.displayObserver == nil || !(AeduxValidResolution(resolution) ||
+      (self.capturingExtend && resolution == AEDUX_NATIVE_RESOLUTION))) {
     result(ResolutionError(@"The stream resolution could not be changed."));
     return;
   }
-  AeduxFrameSize size = AeduxStreamSize(self.sourceSize.width, self.sourceSize.height, resolution);
+  FlutterResult superseded = self.resolutionResult;
+  self.resolutionResult = result;
+  self.desiredResolution = resolution;
+  if (superseded != nil) superseded(ResolutionError(@"A newer resolution was selected."));
+  [self applyDesiredSize];
+}
+
+- (void)applyDesiredSize {
+  if (self.updating) return;
+  SCStreamConfiguration *current = self.appliedConfiguration;
+  int preset = self.desiredResolution;
+  AeduxFrameSize size = AeduxStreamSize(self.sourceSize.width, self.sourceSize.height, preset);
   if (current.width == (size_t)size.width && current.height == (size_t)size.height) {
-    result(nil);
+    self.appliedResolution = preset;
+    [self publishDimensions];
+    FlutterResult completion = self.resolutionResult;
+    self.resolutionResult = nil;
+    if (completion != nil) completion(nil);
     return;
   }
 
+  self.updating = YES;
+  NSUInteger generation = self.captureGeneration;
   SCStreamConfiguration *next = CaptureConfiguration(size, current.minimumFrameInterval);
-  self.resolutionResult = result;
-  [stream updateConfiguration:next completionHandler:^(NSError *error) {
+  CaptureDelivery *delivery = self.delivery;
+  [delivery expectConfiguration:next];
+  [self.stream updateConfiguration:next completionHandler:^(NSError *error) {
     dispatch_async(dispatch_get_main_queue(), ^{
-      if (self.stream != stream || self.resolutionResult == nil) return;
-      FlutterResult completion = self.resolutionResult;
-      self.resolutionResult = nil;
-      if (error != nil) {
-        completion(ResolutionError(@"ScreenCaptureKit could not change the stream resolution."));
+      if (generation != self.captureGeneration) return;
+      self.updating = NO;
+      if (error == nil) {
+        self.appliedConfiguration = next;
+        self.appliedResolution = preset;
       } else {
-        delivery.configuration = next;
-        completion(nil);
+        [delivery restoreConfiguration:current];
+        AeduxFrameSize latest = AeduxStreamSize(self.sourceSize.width, self.sourceSize.height,
+                                                self.desiredResolution);
+        if (size.width == latest.width && size.height == latest.height) {
+          self.desiredResolution = self.appliedResolution;
+          FlutterResult completion = self.resolutionResult;
+          self.resolutionResult = nil;
+          if (completion != nil) {
+            completion(ResolutionError(@"ScreenCaptureKit could not change the stream resolution."));
+          } else {
+            NSLog(@"Aedux could not resize display capture: %@", error.localizedDescription);
+          }
+          [self publishDimensions];
+          return;
+        }
       }
+      [self applyDesiredSize];
     });
   }];
 }
 
 - (void)stop:(FlutterResult)result {
   self.captureGeneration++;
+  if (self.displayObserver != nil) {
+    [NSNotificationCenter.defaultCenter removeObserver:self.displayObserver];
+    self.displayObserver = nil;
+  }
+  self.updating = NO;
   self.lookingUpDisplay = NO;
   SCStream *stream = self.stream;
   if (stream == nil) {
@@ -229,12 +307,6 @@ static FlutterError *CaptureEnded(void) {
       result(nil);
     });
   }];
-}
-
-- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sample
-        ofType:(SCStreamOutputType)type {
-  if (stream != self.stream || type != SCStreamOutputTypeScreen) return;
-  [self.delivery submitSample:sample];
 }
 
 @end

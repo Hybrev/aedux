@@ -3,6 +3,7 @@
 
 @interface CaptureTimings : NSObject
 - (void)callbackAt:(CMTime)arrival status:(NSNumber *)status width:(size_t)width height:(size_t)height;
+- (void)mismatchedFrame;
 - (void)acceptedFrame;
 - (void)stalledOnPool;
 - (void)replacedPendingFrame;

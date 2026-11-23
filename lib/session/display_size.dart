@@ -26,6 +26,12 @@ class DisplaySize {
     return DisplaySize._(width, height);
   }
 
+  /// Native reports include scaled video and backing sizes outside input limits.
+  static DisplaySize? fromCapture(Object? width, Object? height) =>
+      width is int && height is int && width > 0 && height > 0
+      ? DisplaySize._(width, height)
+      : null;
+
   DisplaySize get landscape =>
       width < height ? DisplaySize._(height, width) : this;
 
@@ -63,18 +69,19 @@ class DisplaySize {
   int get hashCode => Object.hash(width, height);
 }
 
+typedef CaptureDimensions = ({DisplaySize monitor, DisplaySize video});
+
 class ExtendDisplay {
-  const ExtendDisplay(
-    this.monitor, {
-    required this.videoLines,
-    this.fallbackReason,
-  });
+  ExtendDisplay(this.monitor, {required int videoLines, this.fallbackReason})
+    : video = monitor.videoSize(videoLines);
+
+  ExtendDisplay.applied(CaptureDimensions dimensions, {this.fallbackReason})
+    : monitor = dimensions.monitor,
+      video = dimensions.video;
 
   final DisplaySize monitor;
-  final int videoLines;
+  final DisplaySize video;
   final String? fallbackReason;
-
-  DisplaySize get video => monitor.videoSize(videoLines);
 
   ExtendDisplay withVideoLines(int lines) =>
       ExtendDisplay(monitor, videoLines: lines, fallbackReason: fallbackReason);
