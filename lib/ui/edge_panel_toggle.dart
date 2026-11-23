@@ -11,17 +11,17 @@ class EdgePanelToggle extends StatefulWidget {
     required this.size,
     required this.focusNode,
     required this.onPressed,
-    required this.initialDock,
-    required this.onDocked,
     required this.insets,
+    required this.visible,
+    required this.layout,
   });
 
   final Size size;
   final FocusNode focusNode;
   final VoidCallback onPressed;
-  final Offset initialDock;
-  final ValueChanged<Offset> onDocked;
   final EdgeInsets insets;
+  final bool visible;
+  final Widget Function(Rect? bounds, Widget button) layout;
 
   @override
   State<EdgePanelToggle> createState() => _EdgePanelToggleState();
@@ -37,11 +37,8 @@ class _EdgePanelToggleState extends State<EdgePanelToggle>
     ratio: 0.85,
   );
 
-  late final _horizontal = AnimationController.unbounded(
-    vsync: this,
-    value: widget.initialDock.dx,
-  );
-  late double _height = widget.initialDock.dy;
+  late final _horizontal = AnimationController.unbounded(vsync: this, value: 1);
+  double _height = 0;
 
   @override
   void dispose() {
@@ -65,8 +62,6 @@ class _EdgePanelToggleState extends State<EdgePanelToggle>
     final speed = (velocity / math.max(1, width)).clamp(-6.0, 6.0);
     final projected = start + speed * _projectionSeconds;
     final target = projected < 0.5 ? 0.0 : 1.0;
-    widget.onDocked(Offset(target, _height));
-
     if (MediaQuery.disableAnimationsOf(context) || start == target) {
       _horizontal.value = target;
     } else {
@@ -121,18 +116,17 @@ class _EdgePanelToggleState extends State<EdgePanelToggle>
           ),
         ),
       ),
-      builder: (context, child) => Stack(
-        children: [
-          Positioned(
-            left:
+      builder: (context, child) => widget.layout(
+        widget.visible
+            ? Rect.fromLTWH(
                 widget.insets.left +
-                _horizontal.value.clamp(0, 1) * travel.width,
-            top: widget.insets.top + _height * travel.height,
-            width: _extent,
-            height: _extent,
-            child: child!,
-          ),
-        ],
+                    _horizontal.value.clamp(0, 1) * travel.width,
+                widget.insets.top + _height * travel.height,
+                _extent,
+                _extent,
+              )
+            : null,
+        child!,
       ),
     );
   }

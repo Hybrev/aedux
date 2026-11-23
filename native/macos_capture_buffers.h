@@ -4,6 +4,18 @@
 #include <CoreVideo/CoreVideo.h>
 #include <string.h>
 
+static inline void AeduxCopyPlane(const uint8_t *input, size_t inputStride,
+                                  uint8_t *output, size_t outputStride,
+                                  size_t bytes, size_t rows) {
+  if (inputStride == bytes && outputStride == bytes) {
+    memcpy(output, input, rows * bytes);
+  } else {
+    for (size_t row = 0; row < rows; row++) {
+      memcpy(output + row * outputStride, input + row * inputStride, bytes);
+    }
+  }
+}
+
 static inline CVReturn AeduxCopyNV12(CVPixelBufferRef source,
                                     CVPixelBufferRef destination) {
   if (CVPixelBufferGetPixelFormatType(source) != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
@@ -24,9 +36,7 @@ static inline CVReturn AeduxCopyNV12(CVPixelBufferRef source,
       const size_t outputStride = CVPixelBufferGetBytesPerRowOfPlane(destination, plane);
       const size_t bytes = CVPixelBufferGetWidthOfPlane(source, plane) * (plane + 1);
       const size_t rows = CVPixelBufferGetHeightOfPlane(source, plane);
-      for (size_t row = 0; row < rows; row++) {
-        memcpy(output + row * outputStride, input + row * inputStride, bytes);
-      }
+      AeduxCopyPlane(input, inputStride, output, outputStride, bytes, rows);
     }
     CVPixelBufferUnlockBaseAddress(destination, 0);
     CVBufferRemoveAllAttachments(destination);

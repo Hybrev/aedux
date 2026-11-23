@@ -48,6 +48,12 @@ Profile and debug builds log interval summaries. Read Android receiver logs via 
 
 For active-window drops, compare three one-minute runs per preset and transport with the same monitor size and phone. Use the same scrolling, window dragging, and video sequence for each run. Exclude idle and setup intervals. Compare the host callback and handoff rates, pool stalls, replaced frames, and sender and receiver frame-count deltas. Record decoded size, freezes, and p95 motion latency. Test Smooth and Native on Wi-Fi and USB separately. The Smooth target is at least 55 decoded fps on a capable 60 Hz receiver during continuous motion.
 
+### High-refresh macOS Extend trial
+
+Build the host with `flutter build macos --profile --dart-define=AEDUX_HIGH_REFRESH=true` and use an updated mobile receiver. The host tries the highest supported tier at the selected dimensions (120, 90, then 60 Hz). The default host uses 60 Hz. For a matched Wi-Fi controller baseline, add `--dart-define=AEDUX_LOW_LATENCY_WIFI=false` to the high-refresh build. The 30 fps diagnostic override still takes precedence.
+
+The motion fixture follows the virtual display rate. Use `AEDUX_MOTION_FPS` to override its target. Record monitor, capture and decoded dimensions alongside nominal Hz, source presentations, sender ceiling readback, copy p95, callback-to-WebRTC p95, rendered FPS and receiver vsync cadence. Count unique phone-visible frames and measure glass-to-glass delay with a high-speed camera. Use three one-minute Wi-Fi trials per tier plus a 15-minute soak at the best sustainable tier. Record resize recovery separately and regression-check USB at 60 Hz. High-refresh release criteria are mean visible FPS within 1 of target, p99 gap at most 1.25 frame intervals, zero freezes, and p95 latency below 80 ms without a repeatable regression against baseline.
+
 ### Native 60 fps on macOS
 
 Select **Native** and run `swiftc test/macos_extend_motion.swift -o /tmp/aedux-motion && /tmp/aedux-motion` while Extend is connected. The tool shows a numbered moving pattern only on the Aedux virtual display. It warms up for two seconds, then measures source submissions for one minute. It also reports Metal presentation timestamps when macOS supplies them. Pass the numeric display ID if there are multiple Aedux displays.

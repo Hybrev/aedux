@@ -5,6 +5,7 @@ import '../platform/usb_tether.dart';
 import 'display_size.dart';
 import 'local_link.dart';
 import 'peer.dart';
+import 'refresh_rate.dart';
 
 class HostSessions {
   HostSessions(
@@ -203,6 +204,7 @@ class HostSessions {
       } else if (reservation != null) {
         throw const LinkException('A USB session is connecting.', 409);
       }
+      final report = data['clientDisplay'];
       return _connect(
         id,
         owner,
@@ -218,6 +220,7 @@ class HostSessions {
                   DisplaySize.parse(data['clientDisplay'])?.landscape
             : null,
         extendQuality,
+        refreshTiers(report is Map ? report['refreshRates'] : null),
       );
     }
 
@@ -265,6 +268,7 @@ class HostSessions {
     StreamResolution resolution,
     DisplaySize? requestedSize,
     StreamResolution? extendQuality,
+    List<int> refreshRates,
   ) async {
     final attempt = _attempt = _SessionAttempt(id, owner, transport);
     final existing = _session;
@@ -295,6 +299,7 @@ class HostSessions {
         (desktop, extendDisplay) = await _startExtend(
           requestedSize,
           extendQuality,
+          refreshRates,
           requireCurrent,
         );
       } else if (existing == null) {
@@ -340,7 +345,10 @@ class HostSessions {
       if (oldPeer != null) {
         unawaited(oldPeer.close().catchError((Object _) {}));
       }
-      return {'answer': answer};
+      return {
+        'answer': answer,
+        if (mode == DisplayMode.extend) 'frameRate': source.frameRate,
+      };
     } finally {
       try {
         await peer?.close();
@@ -361,6 +369,7 @@ class HostSessions {
   Future<(CapturedDesktop, ExtendDisplay)> _startExtend(
     DisplaySize? requestedSize,
     StreamResolution? extendQuality,
+    List<int> refreshRates,
     void Function() requireCurrent,
   ) async {
     var reason = 'Client display size unavailable or unsupported.';
@@ -371,6 +380,7 @@ class HostSessions {
           DisplayMode.extend,
           null,
           extendSize: requestedSize,
+          refreshRates: refreshRates,
           resolution: quality,
         );
         return (
@@ -388,6 +398,7 @@ class HostSessions {
       DisplayMode.extend,
       null,
       resolution: quality,
+      refreshRates: refreshRates,
     );
     return (
       desktop,

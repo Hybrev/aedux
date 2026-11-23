@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show EdgeInsets;
 
 import '../session/receiver_controller.dart' show ReceiverState;
 
@@ -12,6 +13,26 @@ Future<void> setViewerImmersive(bool enabled) =>
 
 Future<void> setViewerKeepScreenOn(bool enabled) =>
     _setWindowFlag('setKeepScreenOn', enabled);
+
+Future<EdgeInsets> readViewerHudInsets() async {
+  if (defaultTargetPlatform != TargetPlatform.android || kIsWeb) {
+    return EdgeInsets.zero;
+  }
+  try {
+    final edges = await _channel.invokeListMethod<num>('hudInsets');
+    if (edges == null || edges.length != 4) return EdgeInsets.zero;
+    return EdgeInsets.fromLTRB(
+      edges[0].toDouble(),
+      edges[1].toDouble(),
+      edges[2].toDouble(),
+      edges[3].toDouble(),
+    );
+  } on MissingPluginException {
+    return EdgeInsets.zero;
+  } on PlatformException {
+    return EdgeInsets.zero;
+  }
+}
 
 Future<void> _setWindowFlag(String method, bool enabled) async {
   if (defaultTargetPlatform != TargetPlatform.android || kIsWeb) return;

@@ -1,10 +1,15 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../session/local_link.dart';
 import '../session/receiver_controller.dart';
+import '../session/receiver_performance.dart';
 import 'display_panes.dart';
+import 'performance_hud.dart';
 import 'rendered_stream.dart';
 import 'shared.dart';
 import 'viewer_layout.dart';
@@ -40,6 +45,7 @@ typedef _ViewerData = ({
 class _ViewerState extends State<Viewer> {
   late _ViewerData _data;
   Widget? _renderedStream;
+  final _videoAspectRatio = ValueNotifier<double?>(null);
 
   _ViewerData _read() {
     final receiver = widget.receiver;
@@ -86,11 +92,13 @@ class _ViewerState extends State<Viewer> {
 
   void _updateStream() {
     final stream = _data.stream;
+    _videoAspectRatio.value = null;
     _renderedStream = stream == null
         ? null
         : RenderedStream(
             key: ObjectKey(stream),
             stream: stream,
+            videoAspectRatio: _videoAspectRatio,
             onFirstFrame: () => widget.receiver.videoStarted(),
           );
   }
@@ -98,6 +106,7 @@ class _ViewerState extends State<Viewer> {
   @override
   void dispose() {
     widget.receiver.removeListener(_refresh);
+    _videoAspectRatio.dispose();
     super.dispose();
   }
 
@@ -108,6 +117,7 @@ class _ViewerState extends State<Viewer> {
       if (!didPop) widget.onDisconnect();
     },
     child: SessionViewer(
+      key: ObjectKey(widget.receiver),
       device: _data.device,
       mode: _data.mode,
       state: _data.state,
@@ -117,6 +127,9 @@ class _ViewerState extends State<Viewer> {
       onRetry: widget.receiver.connect,
       onDisconnect: widget.onDisconnect,
       stream: _renderedStream,
+      performance: widget.receiver.performance,
+      onPerformanceHudChanged: widget.receiver.setPerformanceHudEnabled,
+      videoAspectRatio: _videoAspectRatio,
     ),
   );
 }
@@ -133,6 +146,9 @@ class SessionViewer extends StatefulWidget {
     this.error,
     this.transport = LinkTransport.lan,
     this.onUpdateUsbAddress,
+    this.performance,
+    this.onPerformanceHudChanged,
+    this.videoAspectRatio,
   });
 
   final String device;
@@ -144,6 +160,9 @@ class SessionViewer extends StatefulWidget {
   final String? error;
   final LinkTransport transport;
   final VoidCallback? onUpdateUsbAddress;
+  final ValueListenable<ReceiverPerformance>? performance;
+  final ValueChanged<bool>? onPerformanceHudChanged;
+  final ValueListenable<double?>? videoAspectRatio;
 
   @override
   State<SessionViewer> createState() => _SessionViewerState();
@@ -159,6 +178,17 @@ class _SessionViewerState extends State<SessionViewer> {
   final _openPanelFocus = FocusNode(debugLabel: 'Show session controls');
   late bool _panelVisible = widget.state != ReceiverState.connected;
   final _window = SessionWindowFlags();
+  bool _performanceHudEnabled = false;
+  EdgeInsets? _nativeHudInsets;
+  int _insetRequest = 0;
+  ({Size size, EdgeInsets padding, double density})? _viewport;
+
+  bool get _hudAvailable =>
+      widget.state == ReceiverState.connected ||
+      widget.state == ReceiverState.reconnecting;
+
+  bool get _usesNativeInsets =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   @override
   void initState() {
@@ -166,7 +196,43 @@ class _SessionViewerState extends State<SessionViewer> {
     _window.update(widget.state);
   }
 
-  Offset _panelDock = const Offset(1, 0);
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final media = MediaQuery.of(context);
+    final viewport = (
+      size: media.size,
+      padding: media.viewPadding,
+      density: media.devicePixelRatio,
+    );
+    if (_viewport == viewport) return;
+    _viewport = viewport;
+    if (_performanceHudEnabled) _refreshHudInsets();
+  }
+
+  void _refreshHudInsets() {
+    if (!_usesNativeInsets) return;
+    final request = ++_insetRequest;
+    _nativeHudInsets = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || request != _insetRequest) return;
+      final insets = await readViewerHudInsets();
+      if (!mounted || request != _insetRequest) return;
+      setState(() => _nativeHudInsets = insets);
+    });
+  }
+
+  void _toggleHud(bool enabled) {
+    setState(() {
+      _performanceHudEnabled = enabled;
+      if (enabled) {
+        _refreshHudInsets();
+      } else {
+        _insetRequest++;
+      }
+    });
+    widget.onPerformanceHudChanged?.call(enabled);
+  }
 
   @override
   void didUpdateWidget(SessionViewer oldWidget) {
@@ -218,6 +284,7 @@ class _SessionViewerState extends State<SessionViewer> {
   @override
   void dispose() {
     _window.close();
+    if (_performanceHudEnabled) widget.onPerformanceHudChanged?.call(false);
     _retryFocus.dispose();
     _endFocus.dispose();
     _closePanelFocus.dispose();
@@ -346,6 +413,27 @@ class _SessionViewerState extends State<SessionViewer> {
               onPressed: widget.onUpdateUsbAddress,
               child: const Text('Update USB address'),
             ),
+          if (_hudAvailable)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Performance HUD',
+                style: TextStyle(color: Colors.white),
+              ),
+              value: _performanceHudEnabled,
+              onChanged: _toggleHud,
+              activeThumbColor: charcoal,
+              activeTrackColor: Colors.white,
+              inactiveThumbColor: Colors.white,
+              inactiveTrackColor: surfaces.viewerStage,
+              trackOutlineColor: WidgetStatePropertyAll(
+                surfaces.viewerSecondary,
+              ),
+              overlayColor: const WidgetStateProperty.fromMap({
+                WidgetState.focused: Color(0x52ffffff),
+                WidgetState.any: Color(0x22ffffff),
+              }),
+            ),
           CloudButton(
             key: const ValueKey('end-session'),
             variant: failed || updatingUsb
@@ -359,26 +447,66 @@ class _SessionViewerState extends State<SessionViewer> {
       ),
     );
 
+    final media = MediaQuery.of(context);
+    final pane = largestPane(media);
+    final hudVisible =
+        _performanceHudEnabled &&
+        _hudAvailable &&
+        (!_usesNativeInsets || _nativeHudInsets != null);
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
       child: Scaffold(
         backgroundColor: surfaces.viewer,
         body: DisplayFeatureSubScreen(
-          anchorPoint: largestPane(MediaQuery.of(context)).center,
-          child: SafeArea(
-            child: ViewerLayout(
-              header: header,
-              stage: stage,
-              actions: actions,
-              panelVisible: _panelVisible,
-              onOpenPanel: () => _setPanelVisible(true),
-              onClosePanel: () => _setPanelVisible(false),
-              openPanelFocus: _openPanelFocus,
-              closePanelFocus: _closePanelFocus,
-              status: status,
-              panelDock: _panelDock,
-              onPanelDocked: (dock) => _panelDock = dock,
-            ),
+          anchorPoint: pane.center,
+          child: Builder(
+            builder: (context) {
+              final paneMedia = MediaQuery.of(context);
+              final native = _nativeHudInsets ?? EdgeInsets.zero;
+              final padding = paneMedia.padding;
+              final safe = paneMedia.viewPadding;
+              double clearance(double safe, double native, double padding) =>
+                  12 + math.max(0, math.max(safe, native) - padding);
+              final hudInsets = EdgeInsets.fromLTRB(
+                clearance(safe.left, native.left - pane.left, padding.left),
+                clearance(safe.top, native.top - pane.top, padding.top),
+                clearance(
+                  safe.right,
+                  native.right - (media.size.width - pane.right),
+                  padding.right,
+                ),
+                clearance(
+                  safe.bottom,
+                  native.bottom - (media.size.height - pane.bottom),
+                  padding.bottom,
+                ),
+              );
+              return SafeArea(
+                child: ViewerLayout(
+                  header: header,
+                  stage: stage,
+                  actions: actions,
+                  panelVisible: _panelVisible,
+                  onOpenPanel: () => _setPanelVisible(true),
+                  onClosePanel: () => _setPanelVisible(false),
+                  openPanelFocus: _openPanelFocus,
+                  closePanelFocus: _closePanelFocus,
+                  status: status,
+                  hudInsets: hudInsets,
+                  videoAspectRatio: widget.state == ReceiverState.connected
+                      ? widget.videoAspectRatio
+                      : null,
+                  hud: hudVisible
+                      ? PerformanceHud(
+                          key: const ValueKey('performance-hud'),
+                          readings: widget.state == ReceiverState.connected
+                              ? widget.performance
+                              : null,
+                        )
+                      : null,
+                ),
+              );
+            },
           ),
         ),
       ),

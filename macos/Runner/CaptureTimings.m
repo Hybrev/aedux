@@ -55,6 +55,7 @@ static void AppendTiming(NSMutableString *log, NSString *label, CaptureTimingSam
   unsigned int _replacedCount;
   CaptureTimingSamples _displayToCallback;
   CaptureTimingSamples _callbackToWebRTC;
+  CaptureTimingSamples _copyTimes;
 }
 
 - (instancetype)init {
@@ -79,6 +80,7 @@ static void AppendTiming(NSMutableString *log, NSString *label, CaptureTimingSam
         _idleCount, _blankCount, _inactiveCount, _poolStalls, _replacedCount, _mismatchCount];
     AppendTiming(log, @"handoff_gap", &_handoffGaps);
     AppendTiming(log, @"display_to_callback", &_displayToCallback);
+    AppendTiming(log, @"copy", &_copyTimes);
     AppendTiming(log, @"callback_to_webrtc", &_callbackToWebRTC);
     os_log(OS_LOG_DEFAULT, "%{public}@", log);
     _intervalStart = arrival;
@@ -104,6 +106,10 @@ static void AppendTiming(NSMutableString *log, NSString *label, CaptureTimingSam
 
 - (void)mismatchedFrame {
   _mismatchCount++;
+}
+
+- (void)copiedFrom:(CMTime)start until:(CMTime)end {
+  AddTiming(&_copyTimes, start, end);
 }
 
 - (void)acceptedFrame {

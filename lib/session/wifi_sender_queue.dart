@@ -6,11 +6,15 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 class WifiSenderQueue {
   WifiSenderQueue(
     this.applyLimit, {
+    this.frameRate = 60,
+    this.lowLatency = false,
     this.maximumBitrate,
     this.minimumBitrate = 1,
   });
 
   final Future<bool> Function(int bitrate) applyLimit;
+  final int frameRate;
+  final bool lowLatency;
   final int? maximumBitrate;
   final int minimumBitrate;
   int? _limit;
@@ -44,8 +48,10 @@ class WifiSenderQueue {
     }
 
     final queueMs = delay * 1000 / packets;
-    _highSamples = queueMs > 50 ? _highSamples + 1 : 0;
-    _healthyMicros = queueMs < 20 ? _healthyMicros + elapsed : 0;
+    final highMs = lowLatency ? 2000 / frameRate : 50;
+    final healthyMs = lowLatency ? 1000 / frameRate : 20;
+    _highSamples = queueMs > highMs ? _highSamples + 1 : 0;
+    _healthyMicros = queueMs < healthyMs ? _healthyMicros + elapsed : 0;
     final ceiling = maximumBitrate ?? 0x7fffffff;
     final limit = _limit;
     int next;

@@ -8,14 +8,21 @@ import 'display_size.dart';
 import 'local_link.dart';
 import 'paired_host.dart';
 import 'peer.dart';
+import 'receiver_performance.dart';
+import 'refresh_rate.dart';
 import 'video_diagnostics.dart';
 
 const _displayChannel = MethodChannel('aedux/client_display');
 
-Future<DisplaySize?> _readClientDisplay() async {
+Future<Json?> _readClientDisplay() async {
   try {
     final pixels = await _displayChannel.invokeMethod<Object?>('physicalSize');
-    return DisplaySize.parse(pixels)?.landscape;
+    final size = DisplaySize.parse(pixels)?.landscape;
+    if (size == null || pixels is! Map) return null;
+    return {
+      ...size.toJson(),
+      'refreshRates': refreshTiers(pixels['refreshRates'], enabled: true),
+    };
   } on MissingPluginException {
     return null;
   } on PlatformException {
@@ -68,6 +75,12 @@ class ReceiverSession extends ChangeNotifier {
 
   RTCPeerConnection? _peer;
   VideoDiagnostics? _videoDiagnostics;
+  final _performance = ValueNotifier<ReceiverPerformance>(
+    emptyReceiverPerformance,
+  );
+  ReceiverPerformanceSampler? _performanceSampler;
+  bool _performanceHudEnabled = false;
+  ValueListenable<ReceiverPerformance> get performance => _performance;
   Timer? _heartbeat;
   Timer? _videoWatchdog;
   String? _session;
@@ -161,7 +174,7 @@ class ReceiverSession extends ChangeNotifier {
         'mode': mode.name,
         'resume': resume,
         'offer': offer,
-        'clientDisplay': ?clientDisplay?.toJson(),
+        'clientDisplay': ?clientDisplay,
         'ticket': ?ticket,
       }, token: host.token);
       if (generation != _generation) {
@@ -174,6 +187,7 @@ class ReceiverSession extends ChangeNotifier {
             generation == _generation &&
             event.streams.isNotEmpty) {
           media = event.streams.first;
+          _syncPerformanceSampler();
           _notify();
         }
       };
@@ -193,14 +207,21 @@ class ReceiverSession extends ChangeNotifier {
       media = null;
       await next.setRemoteDescription(RTCSessionDescription(answer, 'answer'));
       if (_peer == next && generation == _generation) {
-        _videoWatchdog?.cancel();
-        if (videoDiagnosticsEnabled) {
-          _videoDiagnostics = VideoDiagnostics(
-            next.getStats,
-            outbound: false,
-            usb: relay != null,
+        final rate = response['frameRate'];
+        if (mode == DisplayMode.extend) {
+          unawaited(
+            _setViewerRate(
+              rate is int && const [30, 60, 90, 120].contains(rate) ? rate : 60,
+            ),
           );
         }
+        _videoWatchdog?.cancel();
+        _videoDiagnostics = VideoDiagnostics(
+          next.getStats,
+          outbound: false,
+          usb: relay != null,
+        );
+        _syncPerformanceSampler();
         if (!resume || relay == null) {
           _videoWatchdog = Timer(const Duration(seconds: 12), () {
             if (_peer == next && state != ReceiverState.connected) {
@@ -227,11 +248,30 @@ class ReceiverSession extends ChangeNotifier {
     }
   }
 
+  int _viewerRate = 0;
+  Future<void> _setViewerRate(int rate) async {
+    if (_viewerRate == rate) return;
+    _viewerRate = rate;
+    try {
+      await _displayChannel.invokeMethod<void>('viewerRefreshRate', {
+        'rate': rate,
+        'diagnostics': videoDiagnosticsEnabled,
+      });
+    } on MissingPluginException {
+      // Older receivers use the system's display cadence.
+    } on PlatformException catch (error) {
+      if (videoDiagnosticsEnabled) {
+        debugPrint('Viewer refresh request failed: $error');
+      }
+    }
+  }
+
   void videoStarted() {
     if (media == null || !viewing || state == ReceiverState.failed) return;
     _videoWatchdog?.cancel();
     state = ReceiverState.connected;
     message = null;
+    _syncPerformanceSampler();
     _finishWaitingForUsbVideo();
     _notify();
   }
@@ -288,6 +328,29 @@ class ReceiverSession extends ChangeNotifier {
   void _stopVideoDiagnostics() {
     _videoDiagnostics?.dispose();
     _videoDiagnostics = null;
+    _performanceSampler = null;
+  }
+
+  void setPerformanceHudEnabled(bool enabled) {
+    if (_closed || _performanceHudEnabled == enabled) return;
+    _performanceHudEnabled = enabled;
+    _syncPerformanceSampler();
+  }
+
+  void _syncPerformanceSampler() {
+    final diagnostics = _videoDiagnostics;
+    if (diagnostics == null) return;
+    if (_performanceHudEnabled && state == ReceiverState.connected) {
+      diagnostics.setPerformanceSampler(
+        _performanceSampler ??= ReceiverPerformanceSampler(
+          trackId: () => media?.getVideoTracks().firstOrNull?.id,
+          onSample: (reading) => _performance.value = reading,
+        ),
+      );
+    } else {
+      diagnostics.setPerformanceSampler(null);
+      _performanceSampler = null;
+    }
   }
 
   Future<void> recover() async {
@@ -386,6 +449,7 @@ class ReceiverSession extends ChangeNotifier {
 
   Future<void> _endConnection(ReceiverState nextState, {String? reason}) {
     _generation++;
+    unawaited(_setViewerRate(0));
     _finishWaitingForUsbVideo();
     _heartbeat?.cancel();
     _videoWatchdog?.cancel();
@@ -416,6 +480,7 @@ class ReceiverSession extends ChangeNotifier {
   void dispose() {
     _closed = true;
     unawaited(disconnect().catchError((Object _) {}));
+    _performance.dispose();
     super.dispose();
   }
 }

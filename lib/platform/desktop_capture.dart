@@ -89,6 +89,7 @@ class DesktopCapture {
     String? mirrorSource, {
     StreamResolution resolution = StreamResolution.p1080,
     DisplaySize? extendSize,
+    List<int> refreshRates = const [60],
   }) async {
     if (!await requestScreenAccess()) {
       throw const LinkException(
@@ -106,7 +107,10 @@ class DesktopCapture {
       if (extend) {
         final nativeId = await _channel.invokeMethod<String>('create', {
           if (requestedSize != null) ...requestedSize.toJson(),
-          if (Platform.isMacOS) 'trial1x': _extend1xTrial,
+          if (Platform.isMacOS) ...{
+            'trial1x': _extend1xTrial,
+            'refreshRates': captureFrameRate == 30 ? const [60] : refreshRates,
+          },
         });
         created = nativeId != null;
         if (nativeId == null) {
@@ -151,15 +155,23 @@ class DesktopCapture {
           409,
         );
       }
+      var frameRate = captureFrameRate;
+      if (extend && frameRate != 30 && refreshRates.any((rate) => rate > 60)) {
+        final applied = await _channel.invokeMethod<int>(
+          'displayRefreshRate',
+          sourceId,
+        );
+        if (refreshRates.contains(applied)) frameRate = applied!;
+      }
       final stream = await createLocalMediaStream('aedux-desktop');
-      final desktop = _MacDesktop(stream, remove);
+      final desktop = _MacDesktop(stream, remove, frameRate);
       try {
         await _channel.invokeMethod<void>('startCapture', {
           'display': sourceId,
           'stream': stream.id,
           'resolution': captureResolution,
           'diagnostics': videoDiagnosticsEnabled,
-          'frameRate': captureFrameRate,
+          'frameRate': frameRate,
         });
         // The native adapter adds the track to this existing stream.
         // ignore: deprecated_member_use
@@ -230,6 +242,7 @@ const _displayBridgeUnavailable = LinkException(
 );
 
 abstract interface class CapturedDesktop {
+  int get frameRate;
   ValueListenable<CaptureDimensions?>? get dimensions;
   Future<HostPeer> connect(String offer, {RelayCredentials? relay});
   Future<void> setResolution(StreamResolution resolution);
@@ -244,6 +257,9 @@ class HostPeer {
 
 class _WindowsDesktop implements CapturedDesktop {
   _WindowsDesktop(this.removeDisplay);
+
+  @override
+  int get frameRate => captureFrameRate;
 
   @override
   ValueListenable<CaptureDimensions?>? get dimensions => null;
@@ -337,7 +353,7 @@ class _WindowsDesktop implements CapturedDesktop {
 }
 
 class _MacDesktop implements CapturedDesktop {
-  _MacDesktop(this.stream, this.removeDisplay) {
+  _MacDesktop(this.stream, this.removeDisplay, this.frameRate) {
     if (_streams.isEmpty) _channel.setMethodCallHandler(_handleDisplayEvent);
     _streams[stream.id] = this;
   }
@@ -372,6 +388,8 @@ class _MacDesktop implements CapturedDesktop {
     dimensions.dispose();
   }
 
+  @override
+  final int frameRate;
   final MediaStream stream;
   final Future<void> Function()? removeDisplay;
 
@@ -383,9 +401,11 @@ class _MacDesktop implements CapturedDesktop {
       final track = stream.getVideoTracks().single;
       final sender = await peer.addTrack(track, stream);
       final answer = await localDescription(peer, await peer.createAnswer());
-      final queue = relay == null
-          ? await _wifiQueue(peer, sender.senderId)
-          : null;
+      final queue = await _configureSender(
+        peer,
+        sender.senderId,
+        wifi: relay == null,
+      );
       final diagnostics = videoDiagnosticsEnabled || queue != null
           ? VideoDiagnostics(peer.getStats, outbound: true, wifiQueue: queue)
           : null;
@@ -399,10 +419,12 @@ class _MacDesktop implements CapturedDesktop {
     }
   }
 
-  Future<WifiSenderQueue?> _wifiQueue(
+  Future<WifiSenderQueue?> _configureSender(
     RTCPeerConnection peer,
-    String senderId,
-  ) async {
+    String senderId, {
+    required bool wifi,
+  }) async {
+    if (!wifi && removeDisplay == null) return null;
     // addTrack returns pre-negotiation parameters. Read the negotiated encoding.
     Future<RTCRtpSender> negotiatedSender() async =>
         (await peer.getSenders()).firstWhere((s) => s.senderId == senderId);
@@ -410,13 +432,32 @@ class _MacDesktop implements CapturedDesktop {
     final parameters = sender.parameters;
     final encoding = parameters.encodings?.singleOrNull;
     if (encoding == null) return null;
+    if (removeDisplay != null) encoding.maxFramerate = frameRate;
     parameters.degradationPreference =
         RTCDegradationPreference.MAINTAIN_RESOLUTION;
     await sender.setParameters(parameters);
+    if (removeDisplay != null) {
+      final readback = (await negotiatedSender())
+          .parameters
+          .encodings
+          ?.singleOrNull
+          ?.maxFramerate;
+      if (videoDiagnosticsEnabled ||
+          (readback != null && readback != frameRate)) {
+        debugPrint(
+          'Aedux sender requested_fps=$frameRate applied_fps=$readback',
+        );
+      }
+    }
+    if (!wifi) return null;
     return WifiSenderQueue(
       (bitrate) async {
-        encoding.maxBitrate = bitrate;
-        if (!await sender.setParameters(parameters)) return false;
+        final active = await negotiatedSender();
+        final latest = active.parameters;
+        final layer = latest.encodings?.singleOrNull;
+        if (layer == null) return false;
+        layer.maxBitrate = bitrate;
+        if (!await active.setParameters(latest)) return false;
         // The Darwin plugin acknowledges the call even when WebRTC rejects it.
         final applied = (await negotiatedSender())
             .parameters
@@ -430,6 +471,13 @@ class _MacDesktop implements CapturedDesktop {
         }
         return applied == bitrate;
       },
+      frameRate: frameRate,
+      lowLatency:
+          frameRate > 60 &&
+          const bool.fromEnvironment(
+            'AEDUX_LOW_LATENCY_WIFI',
+            defaultValue: true,
+          ),
       maximumBitrate: encoding.maxBitrate,
       minimumBitrate: encoding.minBitrate ?? 1,
     );

@@ -3,8 +3,10 @@ import 'dart:ui' as ui;
 
 import 'package:aedux/session/local_link.dart';
 import 'package:aedux/session/receiver_controller.dart';
+import 'package:aedux/session/receiver_performance.dart';
 import 'package:aedux/ui/shared.dart';
 import 'package:aedux/ui/viewer.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -482,6 +484,209 @@ void main() {
     await retry;
     expect(states, [ReceiverState.connecting, ReceiverState.idle]);
   });
+
+  testWidgets(
+    'Performance HUD stays touch-transparent and clears on reconnect',
+    (tester) async {
+      const size = Size(450, 780);
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const channel = MethodChannel('aedux/viewer_window');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        return call.method == 'hudInsets' ? [0.0, 32.0, 0.0, 0.0] : null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final readings = ValueNotifier<ReceiverPerformance>(
+        emptyReceiverPerformance,
+      );
+      addTearDown(readings.dispose);
+      final changes = <bool>[];
+      var videoTouches = 0;
+      var videoBuilds = 0;
+      final stream = Builder(
+        key: _videoKey,
+        builder: (context) {
+          videoBuilds++;
+          return Listener(
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: (_) => videoTouches++,
+            child: const _SyntheticDesktop(),
+          );
+        },
+      );
+      Future<void> render(ReceiverState state) async {
+        await tester.pumpWidget(
+          _fixture(
+            size: size,
+            state: state,
+            onRetry: () {},
+            onDisconnect: () {},
+            padding: const EdgeInsets.only(top: 24),
+            performance: readings,
+            onPerformanceHudChanged: changes.add,
+            stream: stream,
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      final hud = find.byKey(const ValueKey('performance-hud'));
+      final video = find.byKey(_videoKey);
+      final show = find.byTooltip('Show session controls');
+      final close = find.byTooltip('Close session controls');
+      final toggle = find.byType(SwitchListTile);
+      await render(ReceiverState.connected);
+      final fullSize = tester.getSize(video);
+      expect(hud, findsNothing);
+
+      await tester.tap(show);
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('Performance HUD'), findsOneWidget);
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .getSemantics(toggle)
+            .getSemanticsData()
+            .flagsCollection
+            .isToggled
+            .toBoolOrNull(),
+        isTrue,
+      );
+      expect(changes, [true]);
+      await tester.tap(close);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(hud), const Offset(12, 44));
+      expect(tester.getSize(video), fullSize);
+      final buildsBeforeStats = videoBuilds;
+      readings.value = (fps: 59.9, rendered: false, rttMs: 12.4);
+      await tester.pump();
+      expect(find.text('Decoded FPS'), findsOneWidget);
+      expect(find.text('59.9'), findsOneWidget);
+      expect(find.text('12.4 ms'), findsOneWidget);
+      expect(videoBuilds, buildsBeforeStats);
+      await tester.tapAt(tester.getCenter(hud));
+      expect(videoTouches, 1);
+
+      await render(ReceiverState.reconnecting);
+      expect(find.text('59.9'), findsNothing);
+      expect(find.text('—'), findsNWidgets(2));
+      readings.value = emptyReceiverPerformance;
+      await render(ReceiverState.connected);
+      await tester.tap(show);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(hud, findsNothing);
+      expect(changes, [true, false]);
+    },
+  );
+
+  testWidgets(
+    'HUD avoids the moving button, the panel, and landscape insets',
+    variant: TargetPlatformVariant({TargetPlatform.iOS}),
+    (tester) async {
+      var size = const Size(1040, 460);
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      Future<void> render({double scale = 1}) async {
+        await tester.binding.setSurfaceSize(size);
+        await tester.pumpWidget(
+          _fixture(
+            size: size,
+            state: ReceiverState.connected,
+            padding: const EdgeInsets.only(left: 42),
+            scale: scale,
+            reduceMotion: true,
+            onRetry: () {},
+            onDisconnect: () {},
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await render();
+      final show = find.byTooltip('Show session controls');
+      final close = find.byTooltip('Close session controls');
+      final hud = find.byKey(const ValueKey('performance-hud'));
+      await tester.tap(show);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(SwitchListTile));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(hud), const Offset(54, 12));
+      expect(tester.getRect(hud).overlaps(tester.getRect(close)), isFalse);
+      await tester.tap(close);
+      await tester.pumpAndSettle();
+
+      final gesture = await tester.startGesture(tester.getCenter(show));
+      await gesture.moveBy(const Offset(-20, 0));
+      await gesture.moveBy(const Offset(-980, 0));
+      await tester.pump();
+      expect(tester.getTopRight(hud).dx, closeTo(size.width - 12, .01));
+      expect(tester.getRect(hud).overlaps(tester.getRect(show)), isFalse);
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      final hudWidth = tester.getSize(hud).width;
+      size = Size(hudWidth + 42 + 40, 570);
+      await render();
+      expect(hud, findsNothing);
+      expect(find.bySemanticsLabel('Network RTT'), findsNothing);
+      await tester.drag(show, const Offset(0, 160));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(hud), const Offset(54, 12));
+
+      await render(scale: 2);
+      expect(hud, findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('HUD prefers a corner wholly inside the letterbox', (
+    tester,
+  ) async {
+    const size = Size(1040, 460);
+    await tester.binding.setSurfaceSize(size);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const channel = MethodChannel('aedux/viewer_window');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      return call.method == 'hudInsets' ? [200.0, 0.0, 0.0, 0.0] : null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final aspectRatio = ValueNotifier<double?>(3);
+    addTearDown(aspectRatio.dispose);
+    await tester.pumpWidget(
+      _fixture(
+        size: size,
+        state: ReceiverState.connected,
+        onRetry: () {},
+        onDisconnect: () {},
+        videoAspectRatio: aspectRatio,
+        reduceMotion: true,
+      ),
+    );
+    final show = find.byTooltip('Show session controls');
+    final close = find.byTooltip('Close session controls');
+    final hud = find.byKey(const ValueKey('performance-hud'));
+    await tester.drag(show, const Offset(0, 160));
+    await tester.pumpAndSettle();
+    await tester.tap(show);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(SwitchListTile));
+    await tester.pumpAndSettle();
+    await tester.tap(close);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(hud), const Offset(212, 12));
+    aspectRatio.value = .6;
+    await tester.pump();
+    expect(tester.getTopRight(hud), const Offset(1028, 12));
+  });
 }
 
 Future<void> _loadFont(String family, String path) {
@@ -502,6 +707,11 @@ Widget _fixture({
   bool reduceMotion = false,
   LinkTransport transport = LinkTransport.lan,
   VoidCallback? onUpdateUsbAddress,
+  EdgeInsets padding = EdgeInsets.zero,
+  ValueListenable<ReceiverPerformance>? performance,
+  ValueChanged<bool>? onPerformanceHudChanged,
+  ValueListenable<double?>? videoAspectRatio,
+  Widget? stream,
 }) {
   final theme = aeduxTheme();
   return MaterialApp(
@@ -514,6 +724,8 @@ Widget _fixture({
     home: MediaQuery(
       data: MediaQueryData(
         size: size,
+        padding: padding,
+        viewPadding: padding,
         displayFeatures: displayFeatures,
         textScaler: TextScaler.linear(scale),
         disableAnimations: reduceMotion,
@@ -528,7 +740,10 @@ Widget _fixture({
           onUpdateUsbAddress: onUpdateUsbAddress,
           onRetry: onRetry,
           onDisconnect: onDisconnect,
-          stream: const _SyntheticDesktop(key: _videoKey),
+          performance: performance,
+          onPerformanceHudChanged: onPerformanceHudChanged,
+          videoAspectRatio: videoAspectRatio,
+          stream: stream ?? const _SyntheticDesktop(key: _videoKey),
         ),
       ),
     ),

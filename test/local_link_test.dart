@@ -7,6 +7,7 @@ import 'package:aedux/session/display_size.dart';
 import 'package:aedux/session/host_service.dart';
 import 'package:aedux/session/local_link.dart';
 import 'package:aedux/session/peer.dart';
+import 'package:aedux/session/refresh_rate.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -17,6 +18,7 @@ class TestCapture extends DesktopCapture {
   final bool supportsExtendQuality;
 
   final desktop = TestDesktop();
+  List<int> offeredRates = const [];
   int starts = 0;
   StreamResolution? startResolution;
   final extendSizes = <DisplaySize?>[];
@@ -29,8 +31,10 @@ class TestCapture extends DesktopCapture {
     String? mirrorSource, {
     StreamResolution resolution = StreamResolution.p1080,
     DisplaySize? extendSize,
+    List<int> refreshRates = const [60],
   }) async {
     starts++;
+    offeredRates = refreshRates;
     startResolution = resolution;
     if (mode == DisplayMode.extend) extendSizes.add(extendSize);
     if (mode == DisplayMode.extend) {
@@ -47,6 +51,8 @@ class TestCapture extends DesktopCapture {
 }
 
 class TestDesktop implements CapturedDesktop {
+  @override
+  int frameRate = 60;
   @override
   final ValueNotifier<CaptureDimensions?> dimensions = ValueNotifier(null);
   int openedPeers = 0;
@@ -129,6 +135,15 @@ class TestUsbTether extends UsbTether {
 }
 
 void main() {
+  test('host refresh tiers preserve actual same-size capabilities', () {
+    expect(refreshTiers([119.88, 89.91, 60], enabled: true), [120, 90, 60]);
+    expect(refreshTiers([120, 60], enabled: true), [120, 60]);
+    expect(refreshTiers([89.91], enabled: true), [90, 60]);
+    expect(refreshTiers([144, '120', 60], enabled: true), [60]);
+    expect(refreshTiers(null, enabled: true), [60]);
+    expect(refreshTiers([120], enabled: false), [60]);
+  });
+
   for (final revoke in [false, true]) {
     test(
       revoke
@@ -578,9 +593,21 @@ void main() {
         'session': randomToken(),
         'mode': 'extend',
         'offer': 'sdp',
-        'clientDisplay': {'width': 3200, 'height': 1440},
+        'clientDisplay': {
+          'width': 3200,
+          'height': 1440,
+          'refreshRates': [119.88, 89.9],
+        },
       };
-      await client.post('/session/start', session, token: token);
+      // Simulate the native display accepting the second offered tier.
+      capture.desktop.frameRate = highRefreshEnabled ? 90 : 60;
+      final initial = await client.post(
+        '/session/start',
+        session,
+        token: token,
+      );
+      expect(capture.offeredRates, highRefreshEnabled ? [120, 90, 60] : [60]);
+      expect(initial['frameRate'], capture.desktop.frameRate);
       expect(host.extendQuality, StreamResolution.p1080);
       expect(capture.startResolution, StreamResolution.p1080);
       final monitor = host.activeExtendDisplay!.monitor;
@@ -603,10 +630,12 @@ void main() {
       await host.selectExtendQuality(StreamResolution.p720);
       expect(host.extendQualityError, isNull);
       expect(host.activeExtendDisplay!.video.toString(), '1280 × 576');
-      await client.post('/session/start', {
+      final resumed = await client.post('/session/start', {
         ...session,
+        'clientDisplay': null,
         'resume': true,
       }, token: token);
+      expect(resumed['frameRate'], initial['frameRate']);
       expect(host.activeExtendDisplay!.monitor, monitor);
       expect(host.activeExtendDisplay!.video.toString(), '1280 × 576');
       expect(capture.starts, 1);

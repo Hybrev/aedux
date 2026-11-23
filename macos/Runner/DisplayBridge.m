@@ -55,7 +55,9 @@
     NSDictionary *arguments = [call.arguments isKindOfClass:NSDictionary.class]
         ? call.arguments : nil;
     [self.display createWithWidth:arguments[@"width"] height:arguments[@"height"]
-                            trial:[arguments[@"trial1x"] isEqual:@YES] result:result];
+                     refreshRates:arguments[@"refreshRates"] trial:[arguments[@"trial1x"] isEqual:@YES] result:result];
+  } else if ([call.method isEqualToString:@"displayRefreshRate"]) {
+    result([self.display refreshRateForSource:call.arguments]);
   } else if ([call.method isEqualToString:@"remove"]) {
     [self.display remove];
     result(nil);
@@ -64,10 +66,13 @@
     NSString *sourceID = arguments[@"display"];
     CGSize sourceSize = [self.display captureSizeForSource:sourceID
                                                diagnostics:[arguments[@"diagnostics"] boolValue]];
+    int requestedRate = [arguments[@"frameRate"] intValue];
+    int verifiedRate = [self.display refreshRateForSource:sourceID].intValue;
+    int frameRate = requestedRate == 30 ? 30 : (verifiedRate == 0 ? 60 : verifiedRate);
     [self.capture startDisplay:sourceID stream:arguments[@"stream"]
                     sourceSize:sourceSize
                      resolution:[arguments[@"resolution"] intValue]
-                      frameRate:[arguments[@"frameRate"] intValue] == 30 ? 30 : 60
+                      frameRate:frameRate
                      diagnostics:[arguments[@"diagnostics"] boolValue]
                          result:result];
   } else if ([call.method isEqualToString:@"setResolution"]) {

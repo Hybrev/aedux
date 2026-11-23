@@ -8,10 +8,12 @@ class RenderedStream extends StatefulWidget {
     required super.key,
     required this.stream,
     required this.onFirstFrame,
+    required this.videoAspectRatio,
   });
 
   final MediaStream stream;
   final VoidCallback onFirstFrame;
+  final ValueNotifier<double?> videoAspectRatio;
 
   @override
   State<RenderedStream> createState() => _RenderedStreamState();
@@ -27,13 +29,22 @@ class _RenderedStreamState extends State<RenderedStream> {
     _renderer.onFirstFrameRendered = () {
       if (mounted) widget.onFirstFrame();
     };
+    _renderer.addListener(_updateAspectRatio);
     _initialize = _renderer.initialize().then((_) {
       if (mounted) _renderer.srcObject = widget.stream;
     });
   }
 
+  void _updateAspectRatio() {
+    final size = _renderer.value;
+    if (size.width > 0 && size.height > 0) {
+      widget.videoAspectRatio.value = size.aspectRatio;
+    }
+  }
+
   @override
   void dispose() {
+    _renderer.removeListener(_updateAspectRatio);
     _renderer.onFirstFrameRendered = null;
     unawaited(
       _initialize.then((_) => _renderer.dispose()).catchError((Object _) {}),

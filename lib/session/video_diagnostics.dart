@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import 'receiver_performance.dart';
 import 'wifi_sender_queue.dart';
 
 const videoDiagnosticsEnabled = !kReleaseMode;
@@ -20,10 +21,7 @@ class VideoDiagnostics {
     this.wifiQueue,
   }) : _type = outbound ? 'outbound-rtp' : 'inbound-rtp',
        _label = outbound ? 'sender' : 'receiver' {
-    _timer = Timer.periodic(
-      Duration(seconds: wifiQueue == null ? 6 : 2),
-      (_) => unawaited(_sample()),
-    );
+    _schedule();
   }
 
   final Future<List<StatsReport>> Function() _readStats;
@@ -32,17 +30,58 @@ class VideoDiagnostics {
   final bool usb;
   final WifiSenderQueue? wifiQueue;
   String? _selectedPair;
-  late final Timer _timer;
+  Timer? _timer;
+  ReceiverPerformanceSampler? _performance;
+  bool _disposed = false;
   Map<String, StatsReport> _previous = {};
   bool _sampling = false;
 
+  void setPerformanceSampler(ReceiverPerformanceSampler? sampler) {
+    if (identical(_performance, sampler)) return;
+    _performance?.clear();
+    _performance = sampler;
+    _schedule();
+    if (sampler != null) unawaited(_sample());
+  }
+
+  void _schedule() {
+    _timer?.cancel();
+    if (_performance == null && !videoDiagnosticsEnabled && wifiQueue == null) {
+      _timer = null;
+      return;
+    }
+    final queue = wifiQueue;
+    final seconds = _performance != null
+        ? 1
+        : queue == null
+        ? 6
+        : queue.lowLatency
+        ? 1
+        : 2;
+    _timer = Timer.periodic(
+      Duration(seconds: seconds),
+      (_) => unawaited(_sample()),
+    );
+  }
+
   Future<void> _sample() async {
-    if (_sampling) return;
+    if (_disposed || _sampling) return;
     _sampling = true;
+    final performance = _performance;
     try {
+      final trackId = performance?.trackId();
       final reports = await _readStats();
-      if (!_timer.isActive) return;
-      if (usb) _logUsbPair(reports);
+      if (_disposed) return;
+      if (performance != null &&
+          identical(performance, _performance) &&
+          trackId == performance.trackId()) {
+        final reading = performance.sample(reports, trackId);
+        if (reading.rttMs case final double rtt when videoDiagnosticsEnabled) {
+          debugPrint('Aedux receiver video rtt_ms=${rtt.toStringAsFixed(1)}');
+        }
+      }
+      if (!videoDiagnosticsEnabled && wifiQueue == null) return;
+      if (usb && videoDiagnosticsEnabled) _logUsbPair(reports);
       final path = wifiQueue != null && videoDiagnosticsEnabled
           ? _wifiPath(reports)
           : '';
@@ -57,7 +96,7 @@ class VideoDiagnostics {
         final previous = _previous[report.id];
         if (wifiQueue != null) {
           await wifiQueue!.sample(report, previous);
-          if (!_timer.isActive) return;
+          if (_disposed) return;
         }
         if (!videoDiagnosticsEnabled) continue;
         final metrics = videoIntervalMetrics(report, previous);
@@ -70,6 +109,7 @@ class VideoDiagnostics {
     } catch (_) {
       _previous.clear();
       wifiQueue?.resetSamples();
+      if (identical(performance, _performance)) performance?.clear();
       // Stats can become unavailable while the peer is closing.
     } finally {
       _sampling = false;
@@ -110,7 +150,12 @@ class VideoDiagnostics {
     }
   }
 
-  void dispose() => _timer.cancel();
+  void dispose() {
+    _disposed = true;
+    _timer?.cancel();
+    _performance?.clear();
+    _performance = null;
+  }
 }
 
 @visibleForTesting
@@ -153,10 +198,19 @@ List<String> videoIntervalMetrics(StatsReport current, StatsReport? previous) {
   if (previous != null) {
     final microseconds = current.timestamp - previous.timestamp;
     if (microseconds.isFinite && microseconds > 0) {
-      if (frameCount != null) {
+      add(
+        outbound ? 'encoded_fps' : 'decoded_fps',
+        videoFramesPerSecond(
+          current,
+          previous,
+          outbound ? 'framesEncoded' : 'framesDecoded',
+        ),
+        2,
+      );
+      if (!outbound) {
         add(
-          outbound ? 'encoded_fps' : 'decoded_fps',
-          frameCount * Duration.microsecondsPerSecond / microseconds,
+          'rendered_fps',
+          videoFramesPerSecond(current, previous, 'framesRendered'),
           2,
         );
       }

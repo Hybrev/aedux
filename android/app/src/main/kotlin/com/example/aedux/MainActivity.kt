@@ -7,6 +7,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var viewerCadence: ViewerCadence? = null
     private var viewerWindow: ViewerWindowController? = null
     private var clientDisplayChannel: MethodChannel? = null
     private var deviceInfoChannel: MethodChannel? = null
@@ -26,16 +27,32 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+        val cadence = ViewerCadence(window)
+        viewerCadence = cadence
         clientDisplayChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "aedux/client_display"
         ).also { channel ->
             channel.setMethodCallHandler { call, result ->
                 if (call.method == "physicalSize") {
-                    val mode = window.decorView.display?.mode
+                    val display = window.decorView.display
+                    val mode = display?.mode
                     result.success(mode?.let {
-                        mapOf("width" to it.physicalWidth, "height" to it.physicalHeight)
+                        val rates = display.supportedModes.filter { candidate ->
+                            candidate.physicalWidth == it.physicalWidth &&
+                                candidate.physicalHeight == it.physicalHeight
+                        }.flatMap { candidate ->
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                listOf(candidate.refreshRate) + candidate.alternativeRefreshRates.toList()
+                            } else listOf(candidate.refreshRate)
+                        }.distinct().map { hz -> hz.toDouble() }
+                        mapOf("width" to it.physicalWidth, "height" to it.physicalHeight,
+                            "refreshRates" to rates)
                     })
+                } else if (call.method == "viewerRefreshRate") {
+                    cadence.request(call.argument<Int>("rate") ?: 0,
+                        call.argument<Boolean>("diagnostics") == true)
+                    result.success(null)
                 } else {
                     result.notImplemented()
                 }
@@ -49,6 +66,10 @@ class MainActivity : FlutterActivity() {
         )
         viewerWindowChannel = channel
         channel.setMethodCallHandler { call, result ->
+            if (call.method == "hudInsets") {
+                result.success(viewer.hudInsets())
+                return@setMethodCallHandler
+            }
             if (call.method != "setImmersive" && call.method != "setKeepScreenOn") {
                 result.notImplemented()
                 return@setMethodCallHandler
@@ -69,6 +90,8 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         deviceInfoChannel?.setMethodCallHandler(null)
         deviceInfoChannel = null
+        viewerCadence?.request(0, false)
+        viewerCadence = null
         clientDisplayChannel?.setMethodCallHandler(null)
         clientDisplayChannel = null
         viewerWindowChannel?.setMethodCallHandler(null)

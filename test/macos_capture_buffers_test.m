@@ -22,8 +22,26 @@ static CVReturn Take(CVPixelBufferPoolRef pool, NSNumber *limit, CVPixelBufferRe
       kCFAllocatorDefault, pool, (__bridge CFDictionaryRef)aux, result);
 }
 
+static void CheckCopyStrides(size_t inputStride, size_t outputStride) {
+  uint8_t source[64], destination[64];
+  for (size_t i = 0; i < sizeof(source); i++) source[i] = (uint8_t)i;
+  memset(destination, 0xff, sizeof(destination));
+  AeduxCopyPlane(source, inputStride, destination, outputStride, 5, 4);
+  for (size_t row = 0; row < 4; row++) {
+    for (size_t col = 0; col < outputStride; col++) {
+      assert(destination[row * outputStride + col] ==
+             (col < 5 ? source[row * inputStride + col] : 0xff));
+    }
+  }
+  assert(destination[4 * outputStride] == 0xff);
+}
+
 int main(void) {
   @autoreleasepool {
+    CheckCopyStrides(5, 5);
+    CheckCopyStrides(5, 8);
+    CheckCopyStrides(8, 5);
+    CheckCopyStrides(8, 9);
     CVPixelBufferPoolRef capture = MakePool();
     CVPixelBufferRef direct[3];
     for (int i = 0; i < 3; i++) assert(Take(capture, @3, &direct[i]) == kCVReturnSuccess);

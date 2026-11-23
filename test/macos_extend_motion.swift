@@ -126,13 +126,57 @@ guard let seconds = Int(duration), (1...3600).contains(seconds) else {
     fputs("AEDUX_MOTION_SECONDS must be between 1 and 3600.\n", stderr)
     exit(1)
 }
+let displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as! NSNumber).uint32Value
+let mode = CGDisplayCopyDisplayMode(displayID)
+var modeRate = mode?.refreshRate ?? 0
+if modeRate == 0 {
+    var link: CVDisplayLink?
+    if CVDisplayLinkCreateWithCGDisplay(displayID, &link) == kCVReturnSuccess, let link {
+        let period = CVDisplayLinkGetNominalOutputVideoRefreshPeriod(link)
+        if period.timeValue > 0 && period.timeScale > 0 && period.flags == 0 {
+            modeRate = Double(period.timeScale) / Double(period.timeValue)
+        }
+    }
+}
+let override = ProcessInfo.processInfo.environment["AEDUX_MOTION_FPS"]
+let target = override.flatMap(Int.init) ?? (modeRate > 0 ? Int(modeRate.rounded()) : 60)
+guard target > 0, override == nil || Int(override!) != nil else {
+    fputs("AEDUX_MOTION_FPS must be a positive integer.\n", stderr)
+    exit(1)
+}
 let motion = try Motion(device: device, seconds: Double(seconds))
-view.preferredFramesPerSecond = 60
+view.preferredFramesPerSecond = target
 view.delegate = motion
 window.contentView = view
 window.orderFrontRegardless()
-let displayID = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as! NSNumber).uint32Value
-print("Display \(displayID), mode \(CGDisplayCopyDisplayMode(displayID)?.refreshRate ?? 0) Hz, drawable \(view.drawableSize)")
+// MTKView and AppKit display links can follow the main screen's 60 Hz cadence.
+view.isPaused = true
+let displayTicks = DispatchSource.makeUserDataAddSource(queue: .main)
+let nominal = modeRate > 0 ? Int(modeRate.rounded()) : target
+guard target <= nominal else {
+    fputs("Requested motion rate exceeds the selected display mode.\n", stderr)
+    exit(1)
+}
+var phase = 0
+displayTicks.setEventHandler {
+    phase += Int(displayTicks.data) * target
+    if phase >= nominal {
+        phase %= nominal
+        view.draw()
+    }
+}
+displayTicks.activate()
+var selectedLink: CVDisplayLink?
+guard CVDisplayLinkCreateWithCGDisplay(displayID, &selectedLink) == kCVReturnSuccess,
+      let motionLink = selectedLink,
+      CVDisplayLinkSetOutputHandler(motionLink, { _, _, _, _, _ in
+          displayTicks.add(data: 1)
+          return kCVReturnSuccess
+      }) == kCVReturnSuccess, CVDisplayLinkStart(motionLink) == kCVReturnSuccess else {
+    fputs("Could not start the virtual display clock.\n", stderr)
+    exit(1)
+}
+print("Display \(displayID), GPU \(device.name), mode \(modeRate) Hz, requested \(target) fps, drawable \(view.drawableSize)")
 DispatchQueue.main.asyncAfter(deadline: .now() + Double(seconds + 15)) {
     fputs("Timed out waiting for source frames.\n", stderr)
     exit(2)

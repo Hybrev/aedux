@@ -66,6 +66,43 @@ void main() {
     },
   );
 
+  test(
+    'matched congestion cuts high-refresh queues at their frame budget',
+    () async {
+      for (final hz in [90, 120]) {
+        final applied = <int>[];
+        final fast = WifiSenderQueue(
+          (rate) async {
+            applied.add(rate);
+            return true;
+          },
+          frameRate: hz,
+          lowLatency: true,
+        );
+        StatsReport sample(int second, int cumulativeDelayMs) =>
+            StatsReport('v', 'outbound-rtp', second * 1000000.0, {
+              'bytesSent': second * 500000,
+              'packetsSent': second * 100,
+              'totalPacketSendDelay': cumulativeDelayMs * 100 / 1000,
+              'framesEncoded': second * hz,
+            });
+        var before = sample(0, 0);
+        var delay = 0;
+        for (var second = 1; second <= 12; second++) {
+          delay += second <= 2 ? 25 : 5;
+          final now = sample(second, delay);
+          await fast.sample(now, before);
+          await queue.sample(now, before);
+          before = now;
+          if (second == 1) expect(applied, isEmpty);
+          if (second == 2 || second == 11) expect(applied, [3200000]);
+        }
+        expect(applied, [3200000, 3840000]);
+        expect(limits, isEmpty);
+      }
+    },
+  );
+
   testWidgets(
     'pending update stays on old peer while replacement starts uncapped',
     (tester) async {

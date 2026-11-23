@@ -5,6 +5,7 @@ import '../platform/receiver_device_name.dart';
 import 'local_link.dart';
 import 'paired_host.dart';
 import 'receiver_pairing.dart';
+import 'receiver_performance.dart';
 import 'receiver_saved_hosts.dart';
 import 'receiver_session.dart';
 
@@ -35,6 +36,7 @@ class ReceiverController extends ChangeNotifier {
   ReceiverState get state => _session.state;
   set state(ReceiverState value) => _session.state = value;
   MediaStream? get media => _session.media;
+  ValueListenable<ReceiverPerformance> get performance => _session.performance;
   String? get message => _session.message;
   set message(String? value) => _session.message = value;
   int _pairGeneration = 0;
@@ -242,6 +244,8 @@ class ReceiverController extends ChangeNotifier {
   Future<void> connect() => _session.connect();
   Future<void> recover() => _session.recover();
   void videoStarted() => _session.videoStarted();
+  void setPerformanceHudEnabled(bool enabled) =>
+      _session.setPerformanceHudEnabled(enabled);
   Future<void> disconnect() => _session.disconnect();
 
   @override
