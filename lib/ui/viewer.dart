@@ -124,8 +124,9 @@ class _ViewerState extends State<Viewer> {
       transport: _data.transport,
       onUpdateUsbAddress: widget.onUpdateUsbAddress,
       error: _data.error,
-      onRetry: () =>
-          widget.receiver.connect(displaySize: viewerDisplaySize(context)),
+      onRetry: () => widget.receiver.connect(
+        readDisplaySize: viewerDisplaySizeReader(context),
+      ),
       onDisconnect: widget.onDisconnect,
       stream: _renderedStream,
       performance: widget.receiver.performance,

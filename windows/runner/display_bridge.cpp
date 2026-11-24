@@ -57,19 +57,19 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
   if (call.method_name() == "create") {
     using CreateResult = aedux::VirtualDisplay::CreateResult;
     const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
-    AeduxFrameSize size = {};
-    if (args && !args->empty()) {
-      const auto width = args->find(Value("width"));
-      const auto height = args->find(Value("height"));
-      const auto* w = width == args->end() ? nullptr : std::get_if<int32_t>(&width->second);
-      const auto* h = height == args->end() ? nullptr : std::get_if<int32_t>(&height->second);
-      if (!w || !h || !AeduxValidMonitorSize(*w, *h)) {
-        result.Error("display_size", "Unsupported monitor size.");
-        return;
-      }
-      size = {*w, *h};
+    if (!args) {
+      result.Error("display_size", "A client screen size is required for Extend.");
+      return;
     }
-    switch (display_.Create(size)) {
+    const auto width = args->find(Value("width"));
+    const auto height = args->find(Value("height"));
+    const auto* w = width == args->end() ? nullptr : std::get_if<int32_t>(&width->second);
+    const auto* h = height == args->end() ? nullptr : std::get_if<int32_t>(&height->second);
+    if (!w || !h || !AeduxValidMonitorSize(*w, *h)) {
+      result.Error("display_size", "Unsupported monitor size.");
+      return;
+    }
+    switch (display_.Create({*w, *h})) {
       case CreateResult::kCreated:
         result.Success(Value(std::string("driver-display")));
         break;
@@ -103,6 +103,7 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
       return it == args->end() ? nullptr : &it->second;
     };
     const auto* source = std::get_if<std::string>(field("display"));
+    const auto* extend = std::get_if<bool>(field("extend"));
     const auto* resolution = std::get_if<int32_t>(field("resolution"));
     const auto* diagnostics = std::get_if<bool>(field("diagnostics"));
     const auto* frame_rate = std::get_if<int32_t>(field("frameRate"));
@@ -116,7 +117,8 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
       return;
     }
     const auto monitor = reinterpret_cast<HMONITOR>(handle);
-    if (*resolution == AEDUX_NATIVE_RESOLUTION && display_.FindMonitor() != monitor) {
+    if (((extend && *extend) || *resolution == AEDUX_NATIVE_RESOLUTION) &&
+        display_.FindMonitor() != monitor) {
       result.Error("display_size", "Windows did not apply the requested monitor size.");
       return;
     }

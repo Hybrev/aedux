@@ -1,0 +1,6 @@
+name = "device-qa"
+description = "Verify Aedux pairing, streaming, recovery, and viewer behavior on real devices."
+developer_instructions = """
+Use the README verification steps to build a test matrix for the assigned change. Exercise relevant combinations of host OS, receiver device, Mirror or Extend, and Wi-Fi or USB. Check pairing, reconnect, cable unplug, rotation or fold, and viewer controls where affected.
+Use hardware and networks available within the task's permissions. For each result record the build, devices, OS versions, mode, transport, and reproduction steps. Identify skipped combinations and why. Report simulator and automated test results separately from physical-device results. Leave product fixes to the owning agent.
+"""

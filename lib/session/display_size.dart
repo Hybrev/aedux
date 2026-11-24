@@ -4,7 +4,6 @@ import 'dart:math' as math;
 class DisplaySize {
   const DisplaySize._(this.width, this.height);
 
-  static const fallback = DisplaySize._(1920, 1080);
   static const minEdge = 320;
   static const maxEdge = 4096;
   static const maxPixels = 4096 * 2160;
@@ -14,21 +13,10 @@ class DisplaySize {
 
   static DisplaySize? parse(Object? value) {
     if (value is! Map) return null;
-    final width = value['width'];
-    final height = value['height'];
-    if (width is! int ||
-        height is! int ||
-        width < minEdge ||
-        height < minEdge ||
-        width > maxEdge ||
-        height > maxEdge ||
-        width * height > maxPixels) {
-      return null;
-    }
-    return DisplaySize._(width, height);
+    return fromCapture(value['width'], value['height']);
   }
 
-  /// Native reports include scaled video and backing sizes outside input limits.
+  /// Viewport and capture measurements can lie outside the monitor limits.
   static DisplaySize? fromCapture(Object? width, Object? height) =>
       width is int && height is int && width > 0 && height > 0
       ? DisplaySize._(width, height)
@@ -38,17 +26,23 @@ class DisplaySize {
     if (!width.isFinite || !height.isFinite || width <= 0 || height <= 0) {
       return null;
     }
-    final scale = math.min(
-      1.0,
-      math.min(
-        maxEdge / math.max(width, height),
-        math.sqrt(maxPixels / (width * height)),
-      ),
+    return fromCapture(width.round(), height.round());
+  }
+
+  DisplaySize fitMonitor() {
+    final smallest = math.min(width, height);
+    final largest = math.max(width, height);
+    final minimumScale = minEdge / smallest;
+    final maximumScale = math.min(
+      maxEdge / largest,
+      math.sqrt(maxPixels / (width.toDouble() * height)),
     );
-    return parse({
-      'width': scale == 1 ? width.round() : (width * scale).floor(),
-      'height': scale == 1 ? height.round() : (height * scale).floor(),
-    });
+    final scale = math.min(math.max(1.0, minimumScale), maximumScale);
+    if (scale == 1 && smallest >= minEdge) return this;
+    return DisplaySize._(
+      (width * scale).floor().clamp(minEdge, maxEdge),
+      (height * scale).floor().clamp(minEdge, maxEdge),
+    );
   }
 
   DisplaySize videoSize(int lines) {
@@ -88,17 +82,16 @@ class DisplaySize {
 typedef CaptureDimensions = ({DisplaySize monitor, DisplaySize video});
 
 class ExtendDisplay {
-  ExtendDisplay(this.monitor, {required int videoLines, this.fallbackReason})
+  ExtendDisplay(this.monitor, {required int videoLines})
     : video = monitor.videoSize(videoLines);
 
-  ExtendDisplay.applied(CaptureDimensions dimensions, {this.fallbackReason})
+  ExtendDisplay.applied(CaptureDimensions dimensions)
     : monitor = dimensions.monitor,
       video = dimensions.video;
 
   final DisplaySize monitor;
   final DisplaySize video;
-  final String? fallbackReason;
 
   ExtendDisplay withVideoLines(int lines) =>
-      ExtendDisplay(monitor, videoLines: lines, fallbackReason: fallbackReason);
+      ExtendDisplay(monitor, videoLines: lines);
 }

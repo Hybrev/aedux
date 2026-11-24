@@ -14,7 +14,6 @@ import 'host_sessions.dart';
 export 'host_pairing.dart' show PairRequest;
 
 const _hostSettings = 'host-settings';
-const _extendSettings = 'extend-display';
 const _extendQualitySettings = 'extend-video';
 
 class HostService extends ChangeNotifier {
@@ -54,7 +53,6 @@ class HostService extends ChangeNotifier {
       transport,
       mirrorSource,
       _resolution,
-      _customExtendSize,
       supportsExtendQuality ? _extendQuality : null,
     ),
   );
@@ -75,9 +73,6 @@ class HostService extends ChangeNotifier {
   bool _updatingResolution = false;
   bool _resolutionUnsaved = false;
   String? _resolutionError;
-  DisplaySize? _customExtendSize;
-  bool _savingExtendSize = false;
-  String? _extendSizeError;
 
   StreamResolution _extendQuality = StreamResolution.p1080;
   StreamResolution _savedExtendQuality = StreamResolution.p1080;
@@ -92,10 +87,7 @@ class HostService extends ChangeNotifier {
   bool get extendQualityUnsaved => _extendQualityUnsaved;
   String? get extendQualityError => _extendQualityError;
 
-  DisplaySize? get customExtendSize => _customExtendSize;
   ExtendDisplay? get activeExtendDisplay => _sessions.activeExtendDisplay;
-  bool get savingExtendSize => _savingExtendSize;
-  String? get extendSizeError => _extendSizeError;
 
   Map<String, String> get paired => _pairing.paired;
   PairRequest? get pairing => _pairing.pairing;
@@ -130,16 +122,6 @@ class HostService extends ChangeNotifier {
         _resolution = StreamResolution.p1080;
       }
       _savedResolution = _resolution;
-      try {
-        final settings = await store.read(_extendSettings);
-        _customExtendSize = DisplaySize.parse(settings['customSize']);
-      } on FormatException {
-        _customExtendSize = null;
-      } on TypeError {
-        _customExtendSize = null;
-      } on FileSystemException {
-        _customExtendSize = null;
-      }
       if (supportsExtendQuality) {
         try {
           final settings = await store.read(_extendQualitySettings);
@@ -219,22 +201,6 @@ class HostService extends ChangeNotifier {
 
   void _notify() {
     if (!_closed) notifyListeners();
-  }
-
-  Future<void> saveExtendSize(DisplaySize? size) async {
-    if (_closed || !listening || _savingExtendSize) return;
-    _savingExtendSize = true;
-    _extendSizeError = null;
-    _notify();
-    try {
-      await store.write(_extendSettings, {'customSize': size?.toJson()});
-      _customExtendSize = size;
-    } catch (_) {
-      _extendSizeError = 'Could not save the Extend monitor size.';
-    } finally {
-      _savingExtendSize = false;
-      _notify();
-    }
   }
 
   Future<void> selectExtendQuality(StreamResolution quality) async {

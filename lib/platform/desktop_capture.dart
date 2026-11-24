@@ -11,7 +11,6 @@ import '../session/video_diagnostics.dart';
 import '../session/wifi_sender_queue.dart';
 
 const _channel = MethodChannel('aedux/display');
-const _extend1xTrial = kProfileMode && bool.fromEnvironment('AEDUX_EXTEND_1X');
 
 enum StreamResolution {
   p1080(1080),
@@ -100,15 +99,20 @@ class DesktopCapture {
 
     final extend = mode == DisplayMode.extend;
     final requestedSize = extend ? extendSize : null;
+    if (extend && requestedSize == null) {
+      throw const LinkException(
+        'A client screen size is required for Extend.',
+        409,
+      );
+    }
     final captureResolution = resolution.lines;
     var created = false;
     try {
       final String sourceId;
       if (extend) {
         final nativeId = await _channel.invokeMethod<String>('create', {
-          if (requestedSize != null) ...requestedSize.toJson(),
+          ...requestedSize!.toJson(),
           if (Platform.isMacOS) ...{
-            'trial1x': _extend1xTrial,
             'refreshRates': captureFrameRate == 30 ? const [60] : refreshRates,
           },
         });
@@ -119,10 +123,7 @@ class DesktopCapture {
             409,
           );
         }
-        sourceId = await _waitForVirtualDisplay(
-          nativeId,
-          sized: requestedSize != null,
-        );
+        sourceId = await _waitForVirtualDisplay(nativeId);
       } else {
         final available = await screens();
         if (available.isEmpty) {
@@ -141,6 +142,7 @@ class DesktopCapture {
       if (Platform.isWindows) {
         await _channel.invokeMethod<void>('startCapture', {
           'display': sourceId,
+          'extend': extend,
           'resolution': captureResolution,
           'diagnostics': videoDiagnosticsEnabled,
           'frameRate': captureFrameRate,
@@ -168,6 +170,7 @@ class DesktopCapture {
       try {
         await _channel.invokeMethod<void>('startCapture', {
           'display': sourceId,
+          'extend': extend,
           'stream': stream.id,
           'resolution': captureResolution,
           'diagnostics': videoDiagnosticsEnabled,
@@ -216,10 +219,7 @@ class DesktopCapture {
     }
   }
 
-  Future<String> _waitForVirtualDisplay(
-    String nativeId, {
-    required bool sized,
-  }) async {
+  Future<String> _waitForVirtualDisplay(String nativeId) async {
     for (var attempt = 0; attempt < 24; attempt++) {
       if (Platform.isWindows) {
         final source = await _channel.invokeMethod<String>('virtualScreen');
@@ -235,9 +235,7 @@ class DesktopCapture {
       await Future<void>.delayed(const Duration(milliseconds: 250));
     }
     throw LinkException(
-      sized
-          ? 'The requested virtual monitor did not become available.'
-          : 'The virtual monitor could not be captured. Try Mirror.',
+      'The requested virtual monitor did not become available.',
       409,
     );
   }

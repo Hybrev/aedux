@@ -95,19 +95,17 @@ VirtualDisplay::CreateResult VirtualDisplay::Create(AeduxFrameSize requested) {
                        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                        FILE_ATTRIBUTE_NORMAL, nullptr);
   if (lease_ == INVALID_HANDLE_VALUE) return CreateResult::kUnavailable;
-  const bool sized = requested.width != 0;
   AeduxDisplayRequest request{kAeduxDisplayRequestVersion, requested.width, requested.height};
   DWORD returned = 0;
-  if (!DeviceIoControl(lease_, sized ? kAeduxAttachSizedDisplay : kAeduxAttachDisplay,
-                       sized ? &request : nullptr, sized ? sizeof(request) : 0,
+  if (!DeviceIoControl(lease_, kAeduxAttachSizedDisplay, &request, sizeof(request),
                        nullptr, 0, &returned, nullptr)) {
     const auto error = GetLastError();
     Remove();
-    return sized && (error == ERROR_INVALID_FUNCTION || error == ERROR_NOT_SUPPORTED)
+    return (error == ERROR_INVALID_FUNCTION || error == ERROR_NOT_SUPPORTED)
         ? CreateResult::kDriverUpgrade : CreateResult::kUnavailable;
   }
   instance_id_ = driver.instance_id;
-  size_ = sized ? requested : AeduxFrameSize{1920, 1080};
+  size_ = requested;
   return CreateResult::kCreated;
 }
 

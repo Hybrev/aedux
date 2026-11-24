@@ -1,12 +1,17 @@
 import 'dart:async';
 
+import 'package:aedux/session/display_size.dart';
 import 'package:aedux/session/local_link.dart';
 import 'package:aedux/session/paired_host.dart';
 import 'package:aedux/session/receiver_session.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 class _Peer extends Fake implements RTCPeerConnection {
+  _Peer({this.beforeOffer});
+
+  final void Function()? beforeOffer;
   int closes = 0;
   int disposals = 0;
   final finishClose = Completer<void>();
@@ -16,11 +21,16 @@ class _Peer extends Fake implements RTCPeerConnection {
   @override
   Future<RTCSessionDescription> createOffer([
     Map<String, dynamic>? constraints,
-  ]) async => RTCSessionDescription('a=candidate:test', 'offer');
+  ]) async {
+    beforeOffer?.call();
+    return RTCSessionDescription('a=candidate:test', 'offer');
+  }
+
   @override
   Future<void> setLocalDescription(RTCSessionDescription description) async {}
   @override
-  Future<RTCSessionDescription> getLocalDescription() => createOffer();
+  Future<RTCSessionDescription> getLocalDescription() async =>
+      RTCSessionDescription('a=candidate:test', 'offer');
   @override
   Future<void> setRemoteDescription(RTCSessionDescription description) async {}
   @override
@@ -45,6 +55,8 @@ class _Media extends Fake implements MediaStream {}
 
 class _Client extends Fake implements LocalClient {
   final ends = <Object?>[];
+  final starts = <Json>[];
+  Json? appliedDisplay;
   @override
   Future<Json> post(
     String path,
@@ -56,7 +68,8 @@ class _Client extends Fake implements LocalClient {
       throw const LinkException('Lease expired', 410);
     }
     if (path == '/session/end') ends.add(data['session']);
-    return {'answer': 'answer'};
+    if (path == '/session/start') starts.add(data);
+    return {'answer': 'answer', 'appliedDisplay': ?appliedDisplay};
   }
 
   @override
@@ -64,6 +77,82 @@ class _Client extends Fake implements LocalClient {
 }
 
 void main() {
+  for (final scenario in [
+    'stable',
+    'resized',
+    'different host size',
+    'old host',
+  ]) {
+    testWidgets(
+      'Extend verifies the viewer and host size before connecting ($scenario)',
+      (tester) async {
+        const channel = MethodChannel('aedux/client_display');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          return call.method == 'physicalSize'
+              ? {
+                  'refreshRates': [60],
+                }
+              : null;
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        final host = PairedHost(
+          HostAddress('127.0.0.1', 'a' * 64),
+          'Mac',
+          'token',
+        );
+        var size = DisplaySize.fromCapture(1080, 2400)!;
+        final unfolded = DisplaySize.fromCapture(2160, 1856)!;
+        final client = _Client()
+          ..appliedDisplay = switch (scenario) {
+            'old host' => null,
+            'different host size' => size.toJson(),
+            _ => unfolded.toJson(),
+          };
+        final peer = _Peer(beforeOffer: () => size = unfolded)
+          ..finishClose.complete();
+        final session = ReceiverSession(
+          () => host,
+          () => DisplayMode.extend,
+          clientFor: (_) => client,
+          createPeer: ({relay}) async => peer,
+        );
+        await session.connect(readDisplaySize: () => size);
+        expect(client.starts.single['clientDisplay'], {
+          ...unfolded.toJson(),
+          'refreshRates': [60],
+        });
+        if (scenario == 'stable' || scenario == 'resized') {
+          expect(session.state, ReceiverState.connecting);
+          if (scenario == 'resized') {
+            size = DisplaySize.fromCapture(1856, 2160)!;
+          }
+          session.media = _Media();
+          session.videoStarted();
+        }
+        await tester.pump();
+        if (scenario == 'stable') {
+          expect(session.state, ReceiverState.connected);
+          expect(client.ends, isEmpty);
+        } else {
+          expect(session.state, ReceiverState.failed);
+          expect(
+            session.message,
+            contains(switch (scenario) {
+              'resized' => 'screen size changed',
+              'old host' => 'Update Aedux on the computer',
+              _ => 'different Extend size',
+            }),
+          );
+          expect(client.ends, [client.starts.single['session']]);
+        }
+        await session.disconnect();
+        expect(peer.closes, 1);
+        session.dispose();
+      },
+    );
+  }
+
   for (final retry in [true, false]) {
     testWidgets(
       'terminal failure releases old peer exactly once on ${retry ? "retry" : "disconnect"}',

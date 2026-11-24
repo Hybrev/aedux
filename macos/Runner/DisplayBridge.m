@@ -55,7 +55,7 @@
     NSDictionary *arguments = [call.arguments isKindOfClass:NSDictionary.class]
         ? call.arguments : nil;
     [self.display createWithWidth:arguments[@"width"] height:arguments[@"height"]
-                     refreshRates:arguments[@"refreshRates"] trial:[arguments[@"trial1x"] isEqual:@YES] result:result];
+                     refreshRates:arguments[@"refreshRates"] result:result];
   } else if ([call.method isEqualToString:@"displayRefreshRate"]) {
     result([self.display refreshRateForSource:call.arguments]);
   } else if ([call.method isEqualToString:@"remove"]) {
@@ -66,6 +66,12 @@
     NSString *sourceID = arguments[@"display"];
     CGSize sourceSize = [self.display captureSizeForSource:sourceID
                                                diagnostics:[arguments[@"diagnostics"] boolValue]];
+    if ([arguments[@"extend"] boolValue] && CGSizeEqualToSize(sourceSize, CGSizeZero)) {
+      result([FlutterError errorWithCode:@"display_size"
+                                 message:@"macOS did not apply the requested monitor size."
+                                 details:nil]);
+      return;
+    }
     int requestedRate = [arguments[@"frameRate"] intValue];
     int verifiedRate = [self.display refreshRateForSource:sourceID].intValue;
     int frameRate = requestedRate == 30 ? 30 : (verifiedRate == 0 ? 60 : verifiedRate);

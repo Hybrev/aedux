@@ -264,8 +264,9 @@ class _ConnectionSettings extends StatelessWidget {
           onChanged: receiver.selectMode,
         ),
         CloudButton(
-          onPressed: () =>
-              receiver.connect(displaySize: viewerDisplaySize(context)),
+          onPressed: () => receiver.connect(
+            readDisplaySize: viewerDisplaySizeReader(context),
+          ),
           child: const Text('Connect'),
         ),
         Column(

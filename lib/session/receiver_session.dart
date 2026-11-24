@@ -83,6 +83,7 @@ class ReceiverSession extends ChangeNotifier {
   Timer? _videoWatchdog;
   String? _session;
   PairedHost? _sessionHost;
+  ({DisplaySize size, DisplaySize? Function() read})? _pendingExtendDisplay;
   Completer<void>? _usbVideoReady;
   int _generation = 0;
   bool _heartbeatRunning = false;
@@ -96,7 +97,7 @@ class ReceiverSession extends ChangeNotifier {
     if (!_closed) notifyListeners();
   }
 
-  Future<void> connect({DisplaySize? displaySize}) async {
+  Future<void> connect({DisplaySize? Function()? readDisplaySize}) async {
     final host = selected;
     if (host == null || state == ReceiverState.connecting || _closed) {
       return;
@@ -118,7 +119,7 @@ class ReceiverSession extends ChangeNotifier {
         id,
         generation,
         resume: false,
-        displaySize: displaySize,
+        readDisplaySize: readDisplaySize,
       );
       if (generation == _generation) _startHeartbeat();
     } catch (failure) {
@@ -137,7 +138,7 @@ class ReceiverSession extends ChangeNotifier {
     String id,
     int generation, {
     required bool resume,
-    DisplaySize? displaySize,
+    DisplaySize? Function()? readDisplaySize,
   }) async {
     RTCPeerConnection? candidate;
     final client = _clientFor(host.host);
@@ -168,27 +169,48 @@ class ReceiverSession extends ChangeNotifier {
         }
       }
       final next = candidate = await _createPeer(relay: relay);
-      final clientDisplay = mode == DisplayMode.extend && !resume
-          ? {
-              if (displaySize != null) ...displaySize.toJson(),
-              'refreshRates': await _readClientRefreshRates(),
-            }
+      final refreshRates = mode == DisplayMode.extend && !resume
+          ? await _readClientRefreshRates()
           : null;
       final offer = await localDescription(next, await next.createOffer());
       if (relay != null) requireUsbCandidates(offer, host.host.address);
       if (generation != _generation) return;
+      final displaySize = refreshRates == null ? null : readDisplaySize?.call();
+      if (refreshRates != null && displaySize == null) {
+        throw const LinkException(
+          'Could not read this screen size. Try again.',
+        );
+      }
       final response = await client.post('/session/start', {
         'session': id,
         'mode': mode.name,
         'resume': resume,
         'offer': offer,
-        'clientDisplay': ?clientDisplay,
+        if (displaySize != null)
+          'clientDisplay': {
+            ...displaySize.toJson(),
+            'refreshRates': refreshRates,
+          },
         'ticket': ?ticket,
       }, token: host.token);
       if (generation != _generation) {
         // A cancelled negotiation can complete on the host after a local disconnect.
         await _closeRemote(host, id);
         return;
+      }
+      if (displaySize != null) {
+        final applied = DisplaySize.parse(response['appliedDisplay']);
+        if (applied == null) {
+          throw const LinkException(
+            'The host did not confirm the Extend size. Update Aedux on the computer and retry.',
+          );
+        }
+        if (applied != displaySize.fitMonitor()) {
+          throw const LinkException(
+            'The host applied a different Extend size. Try again.',
+          );
+        }
+        _pendingExtendDisplay = (size: displaySize, read: readDisplaySize!);
       }
       next.onTrack = (event) {
         if (_peer == next &&
@@ -276,6 +298,12 @@ class ReceiverSession extends ChangeNotifier {
 
   void videoStarted() {
     if (media == null || !viewing || state == ReceiverState.failed) return;
+    final pending = _pendingExtendDisplay;
+    _pendingExtendDisplay = null;
+    if (pending != null && pending.read() != pending.size) {
+      _fail('The screen size changed while connecting. Try again.');
+      return;
+    }
     _videoWatchdog?.cancel();
     state = ReceiverState.connected;
     message = null;
@@ -467,6 +495,7 @@ class ReceiverSession extends ChangeNotifier {
     final peer = _peer;
     _session = null;
     _sessionHost = null;
+    _pendingExtendDisplay = null;
     _peer = null;
     media = null;
     state = nextState;

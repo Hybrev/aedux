@@ -34,13 +34,13 @@ A production Windows driver signature and macOS Developer ID credentials are req
 
 ## Display settings
 
-**Extend monitor size** defaults to **Match client display**. The host uses the receiver viewer pane’s pixel dimensions and orientation, scaling proportionally if needed to fit the supported monitor size limits. On a device with a separating hinge, the viewer uses the largest pane. **Custom size** uses the saved width and height. The choice applies when a new Extend session starts. The host shows the virtual monitor size, the video target, and any fallback to 1920 × 1080. Odd video edges round down by one pixel. WebRTC may lower the delivered resolution as conditions change. On Windows, update to the size-aware driver to use client-matched or custom dimensions.
+Each new Extend session sizes its virtual monitor from the connecting phone's current viewer pane in physical pixels. On a device with a separating hinge, the viewer uses the largest pane. Sizes within 320–4096 pixels per edge and 8,847,360 total pixels apply as measured. Outside those limits, the host scales the size and uses the closest supported aspect ratio if needed. The host shows the applied **Virtual monitor** size and **Video target** separately. Odd video edges round down by one pixel, and WebRTC may lower the delivered resolution as conditions change. If the phone's pane changes during setup, try connecting again. After video starts, reconnects keep the same desktop. Use updated host and receiver builds. Windows requires the size-aware display driver.
 
 On macOS, **Extend video quality** defaults to **Smooth (1080p)**. Choose **Lower bandwidth (720p)** or **Native** while connected. The quality setting changes the capture size and keeps the monitor at its configured size. Compare Smooth and Native with the same motion, monitor size, phone, and transport. Record decoded dimensions, frame rate, drops, and motion latency.
 
 **Mirror stream resolution** caps Mirror at 1080p, 720p, or 540p. Switch presets during a Mirror session to verify that the frame size changes while the session stays connected.
 
-For an Extend release check, use Android and iOS phones with different display sizes on each host, including a panel above 1080p and one with an odd edge. Compare OS display dimensions, the host’s video target, and decoded frame dimensions in receiver diagnostics. Repeat with a custom portrait size, then rotate and reconnect. Confirm that window placement and monitor size survive. Test fallback with an older client and, on Windows, the legacy driver before and after upgrading it. Run the same motion sequence at native size and custom 1920 × 1080 over Wi-Fi and USB. Record delivered fps, bitrate, and dropped frames.
+For Extend release checks, use a regular phone, a foldable, then the regular phone again on the same running host over Wi-Fi and USB. Compare each receiver pane, OS display size, host video target, and decoded frame size. Repeat with the foldable open, closed, and rotated. Drop the connection briefly and confirm window placement and monitor size survive the same session. On Windows, check the driver-upgrade message with a legacy driver. Record delivered fps, bitrate, and dropped frames.
 
 ## Streaming diagnostics
 
@@ -69,12 +69,6 @@ For the native 60 fps check, use three one-minute runs per transport at the same
 For a 15-minute Wi-Fi run, set `AEDUX_MOTION_SECONDS=900` when launching the motion tool. Use a profile host and save its stdout and macOS capture logs with timestamps. Compare minutes 1, 5, and 15 at the same video dimensions. Sender summaries include encoder time, send queue delay, bitrate, and the selected ICE pair’s RTT and available outgoing bitrate when provided. During congestion, the Wi-Fi sender favors the selected resolution and reduces its bitrate ceiling after two active samples above 50 ms. Recovery raises the ceiling by 20% after ten active seconds below 20 ms.
 
 To exercise ten capture/peer allocation cycles with a local decoding peer, build a separate Mac profile test app using `flutter build macos --profile -t test/macos_wifi_lifecycle.dart`. Launch its executable with `MallocStackLogging=1`. Compare `heap`, `leaks`, and `vmmap -summary` at startup and after cycles 1 and 10. Rebuild the normal host with the default entry point after profiling.
-
-### macOS Extend latency trial
-
-The fixed-size fallback uses the existing macOS 2× backing at a 1920 × 1080 video target. To compare against the 1× fallback, run `flutter run -d macos --profile --dart-define=AEDUX_EXTEND_1X=true` and connect from an older client that omits display dimensions. Check for `Extend size accepted` and confirm the reported backing and workspace are both 1920 × 1080. Record whether the fallback used 1× or 2× before comparing measurements.
-
-The Mac reports p50 and p95 for WindowServer display time to capture callback and capture callback to WebRTC handoff. Check sender queue delay, encoder and decoder names, Android jitter-buffer target and minimum, and freezes where WebRTC exposes them. Keep the under-80-ms target. Consider a future 1× option if the trial saves at least 17 ms at p95 without reducing delivered fps or adding freezes.
 
 Run the shared native sizing cases with `cc -std=c11 test/stream_size_test.c -o /tmp/aedux-stream-size-test && /tmp/aedux-stream-size-test`.
 

@@ -1,0 +1,6 @@
+name = "streaming-performance"
+description = "Measure Aedux frame pacing and latency across capture, WebRTC, and phone presentation."
+developer_instructions = """
+Diagnose the stage responsible for drops, freezes, or latency using existing diagnostics and motion fixtures first. Compare baseline and candidate with the same devices, dimensions, refresh rate, transport, and motion sequence. Record duration and exclude setup and idle samples from active-motion results.
+Report capture and encode timing, sender behavior, receiver decode and render rates, unique phone-visible frames, and glass-to-glass latency where measured. Identify missing measurements explicitly. Coordinate instrumentation changes with the agent that owns the code.
+"""

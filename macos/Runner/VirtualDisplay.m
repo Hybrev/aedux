@@ -3,11 +3,9 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreVideo/CoreVideo.h>
 #include <math.h>
+#include <stdlib.h>
 
 #import "../../native/stream_size.h"
-
-static const unsigned int kExtendWidth = 1920;
-static const unsigned int kExtendHeight = 1080;
 
 // Resolve these private interfaces at runtime so a macOS update can disable
 // Extend cleanly without preventing Mirror from starting.
@@ -67,7 +65,7 @@ static double DisplayLinkRate(CGDirectDisplayID displayID) {
 
 static ExtendDisplaySize ReadDisplaySize(CGDirectDisplayID displayID) {
   ExtendDisplaySize size = {0};
-  if (CGDisplayIsActive(displayID)) {
+  if (CGDisplayIsActive(displayID) > 0) {
     CGRect bounds = CGDisplayBounds(displayID);
     size.width = (size_t)CGRectGetWidth(bounds);
     size.height = (size_t)CGRectGetHeight(bounds);
@@ -88,23 +86,31 @@ static void LogDisplaySize(NSString *label, ExtendDisplaySize size) {
         label, size.width, size.height, size.backingWidth, size.backingHeight, size.refreshRate);
 }
 
+static BOOL MatchesSize(ExtendDisplaySize size, size_t width, size_t height) {
+  return size.width == width && size.height == height &&
+      size.backingWidth == width && size.backingHeight == height;
+}
+
+static const unsigned int kRecoverySerialBit = 1u << 31;
+
+static unsigned int OriginalSerial(unsigned int width, unsigned int height, int rate) {
+  unsigned int refreshIdentity = rate == 120 ? 2u << 28 : rate == 90 ? 1u << 28 : 0;
+  return (width << 13) | height | refreshIdentity;
+}
+
 static id<AeduxVirtualDisplay> CreateExtendDisplay(unsigned int width, unsigned int height,
-                                                    unsigned int scale, BOOL sized, int rate) NS_RETURNS_RETAINED {
+                                                    int rate, unsigned int serial) NS_RETURNS_RETAINED {
   @try {
     id<AeduxDisplayDescriptor> descriptor = [[NSClassFromString(@"CGVirtualDisplayDescriptor") alloc] init];
     descriptor.vendorID = 0x4145;
     descriptor.productID = 1;
-    // macOS remembers display modes by identity. Separate sized modes from legacy Extend.
-    unsigned int identity = sized ? (width << 13) | height : (scale == 1 ? 20 : 1);
-    descriptor.serialNum = identity | (rate == 120 ? 2u << 28 : rate == 90 ? 1u << 28 : 0);
+    descriptor.serialNum = serial;
     descriptor.name = @"Aedux";
     // A 96 DPI descriptor makes WindowServer prefer the requested 1x mode at creation.
     // Switching modes after creation can leave a virtual display attached after release.
-    descriptor.sizeInMillimeters = sized
-        ? CGSizeMake(25.4 * width / 96, 25.4 * height / 96)
-        : (scale == 1 ? CGSizeMake(500, 282) : CGSizeMake(250, 141));
-    descriptor.maxPixelsWide = width * scale;
-    descriptor.maxPixelsHigh = height * scale;
+    descriptor.sizeInMillimeters = CGSizeMake(25.4 * width / 96, 25.4 * height / 96);
+    descriptor.maxPixelsWide = width;
+    descriptor.maxPixelsHigh = height;
     descriptor.queue = dispatch_get_main_queue();
     descriptor.redPrimary = CGPointMake(0.64, 0.33);
     descriptor.greenPrimary = CGPointMake(0.30, 0.60);
@@ -117,7 +123,7 @@ static id<AeduxVirtualDisplay> CreateExtendDisplay(unsigned int width, unsigned 
         initWithWidth:width height:height refreshRate:rate];
     id<AeduxDisplaySettings> settings = [[NSClassFromString(@"CGVirtualDisplaySettings") alloc] init];
     if (display != nil && mode != nil && settings != nil) {
-      settings.hiDPI = scale == 2;
+      settings.hiDPI = 0;
       settings.modes = @[mode];
       if ([display applySettings:settings] && display.displayID != kCGNullDirectDisplay) {
         return display;
@@ -134,9 +140,21 @@ static id<AeduxVirtualDisplay> CreateExtendDisplay(unsigned int width, unsigned 
 @property(nonatomic) CGSize sourceSize;
 @property(nonatomic) int appliedRate;
 @property(nonatomic) NSUInteger generation;
+@property(nonatomic, strong) NSCache<NSNumber *, NSNumber *> *verifiedSerials;
+@property(nonatomic) unsigned int recoveryOffset;
 @end
 
 @implementation VirtualDisplay
+
+- (instancetype)init {
+  self = [super init];
+  if (self != nil) {
+    _verifiedSerials = [[NSCache alloc] init];
+    _verifiedSerials.countLimit = 32;
+    _recoveryOffset = arc4random_uniform(kRecoverySerialBit);
+  }
+  return self;
+}
 
 - (BOOL)canExtend {
   return NSClassFromString(@"CGVirtualDisplay") != Nil &&
@@ -157,8 +175,10 @@ static id<AeduxVirtualDisplay> CreateExtendDisplay(unsigned int width, unsigned 
       ![sourceID isEqualToString:[NSString stringWithFormat:@"%u", _display.displayID]]) {
     return CGSizeZero;
   }
-  if (diagnostics) LogDisplaySize(@"Extend capture", ReadDisplaySize(_display.displayID));
-  return self.sourceSize;
+  ExtendDisplaySize size = ReadDisplaySize(_display.displayID);
+  if (diagnostics) LogDisplaySize(@"Extend capture", size);
+  return MatchesSize(size, (size_t)self.sourceSize.width, (size_t)self.sourceSize.height)
+      ? self.sourceSize : CGSizeZero;
 }
 
 - (NSNumber *)refreshRateForSource:(NSString *)sourceID {
@@ -168,17 +188,16 @@ static id<AeduxVirtualDisplay> CreateExtendDisplay(unsigned int width, unsigned 
 }
 
 - (void)createWithWidth:(NSNumber *)width height:(NSNumber *)height
-           refreshRates:(NSArray *)rates trial:(BOOL)trial result:(FlutterResult)result {
+           refreshRates:(NSArray *)rates result:(FlutterResult)result {
   if (self.display != nil || ![self canExtend]) {
     result([FlutterError errorWithCode:@"display_unavailable"
                                message:@"Extend is unavailable on this Mac."
                                details:nil]);
     return;
   }
-  BOOL sized = width != nil || height != nil;
-  if (sized && (![width isKindOfClass:NSNumber.class] || ![height isKindOfClass:NSNumber.class] ||
+  if (![width isKindOfClass:NSNumber.class] || ![height isKindOfClass:NSNumber.class] ||
       !AeduxValidMonitorSize(width.intValue, height.intValue) ||
-      width.doubleValue != width.intValue || height.doubleValue != height.intValue)) {
+      width.doubleValue != width.intValue || height.doubleValue != height.intValue) {
     result([FlutterError errorWithCode:@"display_size" message:@"Unsupported monitor size." details:nil]);
     return;
   }
@@ -191,58 +210,61 @@ static id<AeduxVirtualDisplay> CreateExtendDisplay(unsigned int width, unsigned 
   }
   [tiers addObject:@60];
   self.generation++;
-  [self tryWidth:sized ? width.unsignedIntValue : kExtendWidth
-          height:sized ? height.unsignedIntValue : kExtendHeight
-           scale:(sized || trial) ? 1 : 2 sized:sized rates:tiers index:0 result:result];
+  [self tryWidth:width.unsignedIntValue height:height.unsignedIntValue
+           rates:tiers index:0 retrySerial:0 result:result];
 }
 
-- (void)tryWidth:(unsigned int)width height:(unsigned int)height scale:(unsigned int)scale
-           sized:(BOOL)sized rates:(NSArray<NSNumber *> *)rates index:(NSUInteger)index
-          result:(FlutterResult)result {
+- (void)tryWidth:(unsigned int)width height:(unsigned int)height
+           rates:(NSArray<NSNumber *> *)rates index:(NSUInteger)index
+     retrySerial:(unsigned int)retrySerial result:(FlutterResult)result {
   if (index == rates.count) {
-    if (!sized && scale == 1) {
-      [self tryWidth:width height:height scale:2 sized:NO rates:rates index:0 result:result];
-    } else {
-      result([FlutterError errorWithCode:sized ? @"display_size" : @"display_create_failed"
-                                 message:@"macOS could not apply the requested virtual display mode."
-                                 details:nil]);
-    }
+    NSString *message = [NSString stringWithFormat:
+        @"macOS could not apply the %u × %u virtual display mode.", width, height];
+    result([FlutterError errorWithCode:@"display_size" message:message details:nil]);
     return;
   }
 
   int rate = rates[index].intValue;
-  self.display = CreateExtendDisplay(width, height, scale, sized, rate);
+  unsigned int original = OriginalSerial(width, height, rate);
+  NSNumber *verified = [self.verifiedSerials objectForKey:@(original)];
+  unsigned int serial = retrySerial != 0 ? retrySerial : (verified ?: @(original)).unsignedIntValue;
+  self.display = CreateExtendDisplay(width, height, rate, serial);
   NSUInteger generation = self.generation;
-  void (^nextTier)(void) = ^{
+  void (^rejectMode)(BOOL) = ^(BOOL wrongSize) {
     self.display = nil;
-    [self tryWidth:width height:height scale:scale sized:sized rates:rates
-             index:index + 1 result:result];
+    if (wrongSize && retrySerial == 0) {
+      // WindowServer remembers modes by serial, including modes changed in Displays settings.
+      unsigned int freshSerial = kRecoverySerialBit | self.recoveryOffset;
+      self.recoveryOffset = (self.recoveryOffset + 1) % kRecoverySerialBit;
+      NSLog(@"Aedux macOS retrying Extend at %ux%u %d Hz with a fresh display identity",
+            width, height, rate);
+      [self tryWidth:width height:height rates:rates index:index retrySerial:freshSerial result:result];
+    } else {
+      [self tryWidth:width height:height rates:rates index:index + 1 retrySerial:0 result:result];
+    }
   };
   if (self.display == nil) {
-    nextTier();
+    rejectMode(NO);
     return;
   }
-  [self verifyWidth:width height:height scale:scale sized:sized rate:rate generation:generation
-            retries:20 result:result nextTier:nextTier];
+  [self verifyWidth:width height:height rate:rate serial:serial generation:generation
+            retries:20 result:result rejectMode:rejectMode];
 }
 
-- (void)verifyWidth:(unsigned int)width height:(unsigned int)height scale:(unsigned int)scale
-              sized:(BOOL)sized rate:(int)rate generation:(NSUInteger)generation
-            retries:(int)retries result:(FlutterResult)result nextTier:(void (^)(void))nextTier {
+- (void)verifyWidth:(unsigned int)width height:(unsigned int)height
+               rate:(int)rate serial:(unsigned int)serial generation:(NSUInteger)generation
+            retries:(int)retries result:(FlutterResult)result rejectMode:(void (^)(BOOL))rejectMode {
   if (generation != self.generation || self.display == nil) {
     result([FlutterError errorWithCode:@"display_unavailable"
                                message:@"The virtual display was removed." details:nil]);
     return;
   }
   ExtendDisplaySize size = ReadDisplaySize(self.display.displayID);
-  BOOL expectedBacking = size.backingWidth == width && size.backingHeight == height;
-  if (scale == 2) {
-    expectedBacking |= size.backingWidth == 2 * width && size.backingHeight == 2 * height;
-  }
-  BOOL expectedWorkspace = sized || scale == 2 || (size.width == width && size.height == height);
+  BOOL expectedSize = MatchesSize(size, width, height);
   // CoreGraphics can report zero for a virtual mode. Only the conservative tier accepts it.
   BOOL expectedRate = fabs(size.refreshRate - rate) < 0.5 || (rate == 60 && size.refreshRate == 0);
-  if (expectedBacking && expectedWorkspace && expectedRate) {
+  if (expectedSize && expectedRate) {
+    [self.verifiedSerials setObject:@(serial) forKey:@(OriginalSerial(width, height, rate))];
     self.sourceSize = CGSizeMake(width, height);
     self.appliedRate = rate;
     LogDisplaySize(@"Extend size accepted", size);
@@ -252,12 +274,12 @@ static id<AeduxVirtualDisplay> CreateExtendDisplay(unsigned int width, unsigned 
   if (retries > 0) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC),
                    dispatch_get_main_queue(), ^{
-      [self verifyWidth:width height:height scale:scale sized:sized rate:rate generation:generation
-                retries:retries - 1 result:result nextTier:nextTier];
+      [self verifyWidth:width height:height rate:rate serial:serial generation:generation
+                retries:retries - 1 result:result rejectMode:rejectMode];
     });
   } else {
     LogDisplaySize(@"Extend mode unavailable", size);
-    nextTier();
+    rejectMode(size.width > 0 && size.height > 0 && !expectedSize);
   }
 }
 

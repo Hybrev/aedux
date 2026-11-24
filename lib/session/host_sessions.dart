@@ -36,10 +36,7 @@ class HostSessions {
     final display = _session?.extendDisplay;
     final dimensions = _session?.desktop.dimensions?.value;
     if (display == null || dimensions == null) return display;
-    return ExtendDisplay.applied(
-      dimensions,
-      fallbackReason: display.fallbackReason,
-    );
+    return ExtendDisplay.applied(dimensions);
   }
 
   CapturedDesktop? get desktop => _session?.desktop;
@@ -128,7 +125,6 @@ class HostSessions {
     LinkTransport transport,
     String? mirrorSource,
     StreamResolution resolution,
-    DisplaySize? customExtendSize,
     StreamResolution? extendQuality,
   ) async {
     if (_closed) {
@@ -187,6 +183,23 @@ class HostSessions {
           409,
         );
       }
+      final report = data['clientDisplay'];
+      DisplaySize? requestedSize;
+      if (mode == DisplayMode.extend && data['resume'] != true) {
+        if (session != null) {
+          throw const LinkException(
+            'End the active Extend session first.',
+            409,
+          );
+        }
+        requestedSize = DisplaySize.parse(report)?.fitMonitor();
+        if (requestedSize == null) {
+          throw const LinkException(
+            'The receiver did not report its screen size. Update Aedux on the phone and retry.',
+            409,
+          );
+        }
+      }
       final offer = field(data, 'offer', maxLength: 65536);
       UsbRelayLease? relay;
       final reservation = _usbReservation;
@@ -204,7 +217,6 @@ class HostSessions {
       } else if (reservation != null) {
         throw const LinkException('A USB session is connecting.', 409);
       }
-      final report = data['clientDisplay'];
       return _connect(
         id,
         owner,
@@ -215,9 +227,7 @@ class HostSessions {
         relay,
         mirrorSource,
         resolution,
-        mode == DisplayMode.extend
-            ? customExtendSize ?? DisplaySize.parse(report)
-            : null,
+        requestedSize,
         extendQuality,
         refreshTiers(report is Map ? report['refreshRates'] : null),
       );
@@ -295,12 +305,16 @@ class HostSessions {
       }
       requireCurrent();
       if (existing == null && mode == DisplayMode.extend) {
-        (desktop, extendDisplay) = await _startExtend(
-          requestedSize,
-          extendQuality,
-          refreshRates,
-          requireCurrent,
+        final quality = extendQuality ?? StreamResolution.native;
+        final size = requestedSize!;
+        desktop = await capture.start(
+          DisplayMode.extend,
+          null,
+          extendSize: size,
+          refreshRates: refreshRates,
+          resolution: quality,
         );
+        extendDisplay = ExtendDisplay(size, videoLines: quality.lines);
       } else if (existing == null) {
         desktop = await capture.start(
           mode,
@@ -322,6 +336,17 @@ class HostSessions {
         }
         requireUsbCandidates(answer, relay.address);
       }
+      final display = existing?.extendDisplay ?? extendDisplay;
+      final dimensions = source.dimensions?.value;
+      if (existing == null &&
+          display != null &&
+          dimensions != null &&
+          dimensions.monitor != display.monitor) {
+        throw LinkException(
+          'The host could not apply the ${display.monitor} monitor size.',
+          409,
+        );
+      }
       final oldPeer = existing?.peer;
       _session = _HostSession(
         id,
@@ -331,7 +356,7 @@ class HostSessions {
         transport,
         relay,
         source,
-        existing?.extendDisplay ?? extendDisplay,
+        display,
         peer,
         DateTime.now().add(leaseDuration),
       );
@@ -346,7 +371,10 @@ class HostSessions {
       }
       return {
         'answer': answer,
-        if (mode == DisplayMode.extend) 'frameRate': source.frameRate,
+        if (display != null) ...{
+          'frameRate': source.frameRate,
+          'appliedDisplay': display.monitor.toJson(),
+        },
       };
     } finally {
       try {
@@ -363,50 +391,6 @@ class HostSessions {
         }
       }
     }
-  }
-
-  Future<(CapturedDesktop, ExtendDisplay)> _startExtend(
-    DisplaySize? requestedSize,
-    StreamResolution? extendQuality,
-    List<int> refreshRates,
-    void Function() requireCurrent,
-  ) async {
-    var reason = 'Client display size unavailable or unsupported.';
-    if (requestedSize != null) {
-      try {
-        final quality = extendQuality ?? StreamResolution.native;
-        final desktop = await capture.start(
-          DisplayMode.extend,
-          null,
-          extendSize: requestedSize,
-          refreshRates: refreshRates,
-          resolution: quality,
-        );
-        return (
-          desktop,
-          ExtendDisplay(requestedSize, videoLines: quality.lines),
-        );
-      } on LinkException catch (failure) {
-        if (failure.status != 409) rethrow;
-        reason = failure.message;
-      }
-    }
-    requireCurrent();
-    final quality = extendQuality ?? StreamResolution.p1080;
-    final desktop = await capture.start(
-      DisplayMode.extend,
-      null,
-      resolution: quality,
-      refreshRates: refreshRates,
-    );
-    return (
-      desktop,
-      ExtendDisplay(
-        DisplaySize.fallback,
-        videoLines: quality.lines,
-        fallbackReason: reason,
-      ),
-    );
   }
 
   void _finishAttempt(_SessionAttempt attempt) {

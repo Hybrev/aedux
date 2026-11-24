@@ -242,8 +242,8 @@ class ReceiverController extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> connect({DisplaySize? displaySize}) =>
-      _session.connect(displaySize: displaySize);
+  Future<void> connect({DisplaySize? Function()? readDisplaySize}) =>
+      _session.connect(readDisplaySize: readDisplaySize);
   Future<void> recover() => _session.recover();
   void videoStarted() => _session.videoStarted();
   void setPerformanceHudEnabled(bool enabled) =>

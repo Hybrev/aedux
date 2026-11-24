@@ -10,7 +10,7 @@ import 'package:aedux/session/local_link.dart';
 import 'package:aedux/session/receiver_controller.dart';
 import 'package:aedux/session/receiver_saved_hosts.dart';
 import 'package:aedux/ui/adaptive_form.dart';
-import 'package:aedux/ui/display_panes.dart' show viewerDisplaySize;
+import 'package:aedux/ui/display_panes.dart' show viewerDisplaySizeReader;
 import 'package:aedux/ui/host_page.dart';
 import 'package:aedux/ui/receiver_page.dart';
 import 'package:aedux/ui/receiver_pairing.dart';
@@ -37,7 +37,7 @@ class ResolutionTestHost extends HostService {
 
   bool active = true;
   bool applying = false;
-  DisplaySize? extendSize;
+  ExtendDisplay? extendDisplay;
   StreamResolution selected = StreamResolution.p1080;
   final phones = <String, String>{};
   PairRequest? request;
@@ -85,15 +85,11 @@ class ResolutionTestHost extends HostService {
   @override
   String? get connectedDevice => active ? 'Test phone' : null;
   @override
-  DisplayMode? get activeMode => active ? DisplayMode.mirror : null;
+  DisplayMode? get activeMode => active
+      ? (extendDisplay == null ? DisplayMode.mirror : DisplayMode.extend)
+      : null;
   @override
-  DisplaySize? get customExtendSize => extendSize;
-
-  @override
-  Future<void> saveExtendSize(DisplaySize? size) async {
-    extendSize = size;
-    notifyListeners();
-  }
+  ExtendDisplay? get activeExtendDisplay => active ? extendDisplay : null;
 
   @override
   Future<void> selectResolution(StreamResolution resolution) async {
@@ -167,7 +163,9 @@ void main() {
     },
   );
 
-  testWidgets('Host edits and resets the Extend monitor size', (tester) async {
+  testWidgets('Host shows the applied Extend sizes without a custom picker', (
+    tester,
+  ) async {
     final host = (await tester.runAsync(() async {
       final directory = await Directory.systemTemp.createTemp(
         'aedux-extend-view-',
@@ -186,34 +184,20 @@ void main() {
       MaterialApp(theme: aeduxTheme(), home: HostPage(host)),
     );
 
-    await tester.tap(find.text('Match client display'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Custom size').hitTestable());
-    await tester.pumpAndSettle();
-    final width = find.byType(TextField).first;
-    final height = find.byType(TextField).last;
-    await tester.enterText(width, '4097');
-    await tester.tap(find.text('Save'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Enter 320 to 4096'), findsOneWidget);
-    expect(host.customExtendSize, isNull);
-    await tester.enterText(width, '1200');
-    await tester.enterText(height, '1920');
-    await tester.tap(find.text('Save'));
-    await tester.pumpAndSettle();
-    expect(find.text('Edit 1200 × 1920 px'), findsOneWidget);
+    expect(find.text('Extend monitor size'), findsNothing);
+    expect(find.text('Custom size'), findsNothing);
 
-    await tester.tap(find.text('Edit 1200 × 1920 px'));
+    host.extendDisplay = ExtendDisplay(
+      DisplaySize.fromCapture(2160, 1856)!,
+      videoLines: 1080,
+    );
+    host.active = true;
+    host.update();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
-    expect(host.customExtendSize?.toString(), '1200 × 1920');
-
-    await tester.tap(find.text('Custom size'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Match client display').hitTestable());
-    await tester.pumpAndSettle();
-    expect(host.customExtendSize, isNull);
+    expect(find.text('Virtual monitor'), findsOneWidget);
+    expect(find.text('2160 × 1856 px'), findsOneWidget);
+    expect(find.text('Video target'), findsOneWidget);
+    expect(find.text('1256 × 1080 px'), findsOneWidget);
   });
 
   testWidgets(
@@ -763,22 +747,19 @@ void main() {
     ];
     await tester.pumpWidget(Builder(builder: (_) => const SizedBox()));
 
-    final context = tester.element(find.byType(SizedBox));
-    expect(viewerDisplaySize(context).toString(), '740 × 1560');
+    final readSize = viewerDisplaySizeReader(
+      tester.element(find.byType(SizedBox)),
+    );
+    expect(readSize().toString(), '740 × 1560');
 
     tester.view.resetDisplayFeatures();
     tester.view.physicalSize = const Size(2556, 1179);
     await tester.pump();
-    expect(viewerDisplaySize(context).toString(), '2556 × 1179');
+    expect(readSize().toString(), '2556 × 1179');
 
     tester.view.physicalSize = const Size(5120, 2880);
     await tester.pump();
-    final capped = viewerDisplaySize(context)!;
-    expect(
-      capped.width * capped.height,
-      lessThanOrEqualTo(DisplaySize.maxPixels),
-    );
-    expect(capped.width / capped.height, closeTo(16 / 9, 0.001));
+    expect(readSize().toString(), '5120 × 2880');
   });
 
   testWidgets('Receiver separates panes at a hinge and stacks on resize', (
