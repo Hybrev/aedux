@@ -36,6 +36,20 @@ namespace Microsoft
 {
     namespace IndirectDisp
     {
+        class Direct3DDevice
+        {
+        public:
+            Direct3DDevice();
+            Direct3DDevice(LUID AdapterLuid);
+            HRESULT Init();
+
+            LUID AdapterLuid;
+            Microsoft::WRL::ComPtr<IDXGIFactory4> DxgiFactory;
+            Microsoft::WRL::ComPtr<IDXGIAdapter1> Adapter;
+            Microsoft::WRL::ComPtr<ID3D11Device> Device;
+            Microsoft::WRL::ComPtr<ID3D11DeviceContext> DeviceContext;
+        };
+
         /// <summary>
         /// Manages the creation and lifetime of a Direct3D render device.
         /// </summary>

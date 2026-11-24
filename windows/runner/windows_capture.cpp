@@ -8,6 +8,7 @@
 #include "capture_diagnostics.h"
 #include "capture_frames.h"
 #include "libwebrtc.h"
+#include "rtc_peerconnection.h"
 
 namespace {
 using namespace libwebrtc;
@@ -46,9 +47,9 @@ class Peer : public RTCPeerConnectionObserver {
     config.offer_to_receive_video = false;
     if (relay) {
       config.type = IceTransportsType::kRelay;
-      config.ice_servers[0].uri = relay->url.c_str();
-      config.ice_servers[0].username = relay->username.c_str();
-      config.ice_servers[0].password = relay->password.c_str();
+      config.ice_servers[0].uri = string(relay->url);
+      config.ice_servers[0].username = string(relay->username);
+      config.ice_servers[0].password = string(relay->password);
     }
     peer_ = factory_->Create(config, RTCMediaConstraints::Create());
     if (!peer_) throw std::runtime_error("Could not create WebRTC peer");
@@ -57,8 +58,7 @@ class Peer : public RTCPeerConnectionObserver {
     const auto peer = peer_;
     const auto fail = [state](const char*) { state->Set(""); };
     peer_->SetRemoteDescription(offer.c_str(), "offer", [peer, track, state] {
-      vector<string> streams;
-      streams.push_back("aedux-desktop");
+      const vector<string> streams(std::vector<string>{"aedux-desktop"});
       if (!peer->AddTrack(track, streams)) {
         state->Set("");
         return;

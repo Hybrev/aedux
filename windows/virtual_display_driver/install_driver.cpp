@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <cfgmgr32.h>
 #include <newdev.h>
 #include <setupapi.h>
 

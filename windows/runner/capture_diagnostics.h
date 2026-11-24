@@ -3,7 +3,7 @@
 
 #include <chrono>
 
-#include "libwebrtc.h"
+#include "rtc_peerconnection.h"
 #include "windows_capture.h"
 #include "../../native/stream_size.h"
 
