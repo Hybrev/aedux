@@ -11,7 +11,7 @@
 
 class WindowsCapture {
  public:
-  WindowsCapture(HMONITOR monitor, int resolution, int frame_rate, bool diagnostics);
+  WindowsCapture(HMONITOR monitor, int frame_rate, bool diagnostics);
   ~WindowsCapture();
 
   struct SenderStats {
@@ -21,8 +21,6 @@ class WindowsCapture {
   };
 
   static bool IsSupported();
-  bool BeginResolutionUpdate(int resolution);
-  std::optional<bool> PollResolutionUpdate();
   struct RelayCredentials {
     std::string url;
     std::string username;

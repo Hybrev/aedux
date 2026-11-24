@@ -8,40 +8,36 @@ import 'package:aedux/session/display_size.dart';
 import 'package:aedux/session/host_service.dart';
 import 'package:aedux/session/local_link.dart';
 import 'package:aedux/session/receiver_controller.dart';
-import 'package:aedux/session/receiver_saved_hosts.dart';
-import 'package:aedux/ui/adaptive_form.dart';
+import 'package:aedux/session/receiver_session.dart';
 import 'package:aedux/ui/display_panes.dart' show viewerDisplaySizeReader;
 import 'package:aedux/ui/host_page.dart';
 import 'package:aedux/ui/receiver_page.dart';
-import 'package:aedux/ui/receiver_pairing.dart';
 import 'package:aedux/ui/shared.dart';
 import 'package:aedux/ui/viewer.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-
-class _NicknameTestStore extends LocalStore {
-  _NicknameTestStore() : super(Directory.systemTemp);
-
-  bool rejectSave = false;
-
-  @override
-  Future<void> write(String name, Json json) async {
-    if (rejectSave) throw const FileSystemException('Test write failure');
-  }
-}
+import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 class ResolutionTestHost extends HostService {
   ResolutionTestHost(LocalStore store, HostIdentity identity)
-    : super(store, identity, DesktopCapture(), 'Test computer');
+    : super(store, identity, DesktopCapture(), 'Test computer') {
+    canExtend = true;
+    addresses = ['192.0.2.1'];
+  }
 
   bool active = true;
   bool applying = false;
   ExtendDisplay? extendDisplay;
   StreamResolution selected = StreamResolution.p1080;
-  final phones = <String, String>{};
-  PairRequest? request;
-  bool hasCode = true;
+
+  @override
+  ConnectionPrompt? connectionPrompt;
+  @override
+  LinkTransport? inviteTransport;
+
+  final _inviteSecret = randomToken();
   bool? decision;
 
   void update() => notifyListeners();
@@ -49,59 +45,109 @@ class ResolutionTestHost extends HostService {
   @override
   bool get listening => true;
   @override
-  StreamResolution get resolution => selected;
+  StreamResolution get extendQuality => selected;
   @override
-  StreamResolution get savedResolution => selected;
+  StreamResolution get savedExtendQuality => selected;
   @override
   bool get supportsExtendQuality => true;
   @override
-  Map<String, String> get paired => phones;
-  @override
-  PairRequest? get pairing => request;
-  @override
-  String? get code => hasCode ? '123456' : null;
-  @override
-  PairInvite? invite(
-    String? address, {
-    LinkTransport transport = LinkTransport.lan,
-  }) => !hasCode || address == null
-      ? null
-      : PairInvite(HostAddress(address, 'a' * 64, transport: transport), code!);
+  bool get connectionPending => connectionPrompt != null;
 
   @override
-  Future<void> approve(bool approved) async {
-    decision = approved;
-    if (approved) {
-      request!.token = 'test';
-    } else {
-      request!.denied = true;
-    }
-    request = null;
-    notifyListeners();
+  ConnectionInvite? invite(String? address, LinkTransport transport) =>
+      address == null || inviteTransport != transport
+      ? null
+      : ConnectionInvite(
+          HostAddress(address, identity.pin, transport: transport),
+          _inviteSecret,
+        );
+
+  @override
+  Future<void> showConnectionQr(LinkTransport transport) async {
+    inviteTransport = transport;
+    update();
   }
 
   @override
-  bool get updatingResolution => applying;
+  void closeConnectionQr(LinkTransport transport) {
+    inviteTransport = null;
+    update();
+  }
+
+  @override
+  Future<void> decideConnection(ConnectionPrompt prompt, bool approved) async {
+    decision = approved;
+    if (approved && prompt.generateQr) inviteTransport = prompt.transport;
+    connectionPrompt = null;
+    update();
+  }
+
+  @override
+  bool get updatingExtendQuality => applying;
   @override
   String? get connectedDevice => active ? 'Test phone' : null;
-  @override
-  DisplayMode? get activeMode => active
-      ? (extendDisplay == null ? DisplayMode.mirror : DisplayMode.extend)
-      : null;
   @override
   ExtendDisplay? get activeExtendDisplay => active ? extendDisplay : null;
 
   @override
-  Future<void> selectResolution(StreamResolution resolution) async {
+  Future<void> selectExtendQuality(StreamResolution resolution) async {
     selected = resolution;
     applying = true;
-    notifyListeners();
+    update();
   }
 
   @override
   Future<void> endSession() async {
     applying = false;
     active = false;
+    update();
+  }
+}
+
+class _Client extends Fake implements LocalClient {
+  final calls = <(String, Json)>[];
+  String next = 'waiting';
+  Completer<Json>? submission;
+
+  @override
+  Future<Json> post(
+    String path,
+    Json data, {
+    String? token,
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    calls.add((path, data));
+    if (path == '/connection/request' && submission != null) {
+      return submission!.future;
+    }
+    if (path != '/connection/status') return {};
+    return {
+      'state': next,
+      if (next == 'approved') ...{
+        'name': 'Test computer',
+        'token': randomToken(),
+      },
+    };
+  }
+
+  @override
+  void close() {}
+}
+
+class _Session extends ReceiverSession {
+  String? connectedId;
+  @override
+  HostAddress? endpoint;
+
+  @override
+  Future<void> connect(
+    ApprovedConnection host,
+    String id, {
+    required DisplaySize? Function() readDisplaySize,
+  }) async {
+    connectedId = id;
+    endpoint = host.host;
+    state = ReceiverState.connecting;
     notifyListeners();
   }
 }
@@ -128,7 +174,7 @@ void main() {
   });
 
   testWidgets(
-    'Host can open the resolution menu by keyboard and disconnect while applying',
+    'Host uses one quality dropdown during setup and an active session',
     (tester) async {
       final host = (await tester.runAsync(() async {
         final directory = await Directory.systemTemp.createTemp(
@@ -139,6 +185,10 @@ void main() {
         return ResolutionTestHost(store, await HostIdentity.load(store));
       }))!;
       addTearDown(host.dispose);
+      host.extendDisplay = ExtendDisplay(
+        DisplaySize.fromCapture(1920, 1080)!,
+        videoLines: 1080,
+      );
       tester.view.physicalSize = const Size(1200, 960);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -147,19 +197,35 @@ void main() {
         MaterialApp(theme: aeduxTheme(), home: HostPage(host)),
       );
 
+      final quality = find.byType(DropdownButton<StreamResolution>);
+      expect(quality, findsOneWidget);
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('720p').hitTestable());
+      await tester.tap(find.text('Lower bandwidth (720p)').hitTestable());
       await tester.pumpAndSettle();
-      expect(host.resolution, StreamResolution.p720);
+      expect(host.extendQuality, StreamResolution.p720);
       expect(find.text('Updating stream resolution…'), findsOneWidget);
+      expect(
+        tester.widget<DropdownButton<StreamResolution>>(quality).onChanged,
+        isNull,
+      );
 
       await tester.tap(find.text('Disconnect'));
       await tester.pumpAndSettle();
-      expect(host.activeMode, isNull);
-      expect(find.text('Displays'), findsOneWidget);
-      expect(find.text('720p · Smooth'), findsOneWidget);
+      expect(host.connectedDevice, isNull);
+      expect(find.byType(ExpansionTile), findsNothing);
+      expect(quality, findsOneWidget);
+      expect(
+        tester.widget<DropdownButton<StreamResolution>>(quality).value,
+        StreamResolution.p720,
+      );
+      await _focusControl(tester, quality);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Native').hitTestable());
+      await tester.pumpAndSettle();
+      expect(host.extendQuality, StreamResolution.native);
     },
   );
 
@@ -200,368 +266,233 @@ void main() {
     expect(find.text('1256 × 1080 px'), findsOneWidget);
   });
 
-  testWidgets(
-    'Host reflows setup, preserves quality disclosure, and handles pairing',
-    (tester) async {
-      final host = (await tester.runAsync(() async {
-        final directory = await Directory.systemTemp.createTemp(
-          'aedux-host-layout-',
-        );
-        addTearDown(() => directory.delete(recursive: true));
-        final store = LocalStore(directory);
-        return ResolutionTestHost(store, await HostIdentity.load(store))
-          ..active = false
-          ..addresses = ['192.0.2.1'];
-      }))!;
-      addTearDown(host.dispose);
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(711, 820);
-      addTearDown(tester.view.reset);
-      await tester.pumpWidget(
-        MaterialApp(theme: aeduxTheme(), home: HostPage(host)),
+  testWidgets('Host shows two distinct approvals at 200% text', (tester) async {
+    final host = (await tester.runAsync(() async {
+      final directory = await Directory.systemTemp.createTemp(
+        'aedux-host-approval-',
       );
-
-      final pairing = find.widgetWithText(CloudButton, 'Pair with QR code');
-      final displays = find.text('Displays');
-      final quality = find.text('Stream quality');
-      expect(
-        tester.widget<CloudButton>(pairing).variant,
-        CloudButtonVariant.primary,
-      );
-      expect(
-        tester.getTopLeft(displays).dx,
-        closeTo(tester.getTopLeft(pairing).dx + 16, 1),
-      );
-      expect(
-        tester.getTopLeft(displays).dy,
-        greaterThan(tester.getBottomLeft(pairing).dy),
-      );
-      expect(find.text('1080p · Smooth'), findsOneWidget);
-      expect(find.text('Mirror stream resolution'), findsNothing);
-      await tester.ensureVisible(quality);
-      await tester.tap(quality);
-      await tester.pumpAndSettle();
-      expect(find.text('Mirror stream resolution'), findsOneWidget);
-      final qualityFocus = await _focusControl(
-        tester,
-        find.byType(ExpansionTile),
-      );
-
-      tester.view.physicalSize = const Size(712, 820);
-      await tester.pumpAndSettle();
-      expect(
-        tester.getTopLeft(displays).dx,
-        greaterThan(tester.getTopRight(pairing).dx),
-      );
-      expect(find.text('Mirror stream resolution'), findsOneWidget);
-      expect(FocusManager.instance.primaryFocus, same(qualityFocus));
-      final refresh = find.byWidgetPredicate(
-        (widget) => widget is IconButton && widget.tooltip == 'Refresh USB',
-      );
-      expect(tester.getSize(refresh), const Size.square(48));
-      expect(
-        tester.widget<IconButton>(refresh).style!.iconSize!.resolve({}),
-        18,
-      );
-      final semantics = tester.ensureSemantics();
-      try {
-        expect(find.bySemanticsLabel('Refresh USB'), findsOneWidget);
-        await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
-      } finally {
-        semantics.dispose();
-      }
-
-      await tester.tap(pairing);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Show pairing code'));
-      await tester.pumpAndSettle();
-      expect(find.byTooltip('Copy pairing code'), findsOneWidget);
-      expect(find.text('Expires after 3 minutes.'), findsOneWidget);
-      final code = host.invite('192.0.2.1')!.manualCode;
-      String? clipboard;
-      final messenger = tester.binding.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-        if (call.method == 'Clipboard.setData') {
-          clipboard = call.arguments['text'] as String;
-        }
-        return null;
-      });
-      addTearDown(
-        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
-      );
-      await tester.tap(find.byTooltip('Copy pairing code'));
-      await tester.pumpAndSettle();
-      expect(clipboard, code);
-
-      for (final approve in [false, true]) {
-        host.request = PairRequest('Pixel 9', DateTime(2035));
-        host.hasCode = false;
-        host.update();
-        await tester.pumpAndSettle();
-        expect(find.text('Pair with Pixel 9?').hitTestable(), findsOneWidget);
-        expect(
-          find.text('This phone can connect as a display.').hitTestable(),
-          findsOneWidget,
-        );
-        await tester.tap(
-          find.text(approve ? 'Approve' : 'Decline').hitTestable(),
-        );
-        await tester.pumpAndSettle();
-        expect(host.decision, approve);
-      }
-      await tester.tap(find.byTooltip('Close'));
-      host.phones['pixel'] = 'Pixel 9';
-      host.update();
-      await tester.pumpAndSettle();
-      expect(
-        tester.widget<CloudButton>(pairing).variant,
-        CloudButtonVariant.secondary,
-      );
-      expect(find.text('On your phone, choose Test computer.'), findsOneWidget);
-      final settingsPane = find.byKey(const PageStorageKey('host-settings'));
-      await tester.drag(settingsPane, const Offset(0, -400));
-      await tester.pumpAndSettle();
-      final settingsScroll = find.descendant(
-        of: settingsPane,
-        matching: find.byType(Scrollable),
-      );
-      final offset = tester
-          .state<ScrollableState>(settingsScroll)
-          .position
-          .pixels;
-      expect(offset, greaterThan(0));
-
-      host.active = true;
-      host.update();
-      await tester.pumpAndSettle();
-      expect(find.text('Session active'), findsOneWidget);
-      host.active = false;
-      host.update();
-      await tester.pumpAndSettle();
-      expect(
-        tester.state<ScrollableState>(settingsScroll).position.pixels,
-        offset,
-      );
-      expect(find.text('Mirror stream resolution'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    },
-  );
-
-  testWidgets('Pairing actions remain reachable on a narrow cover screen', (
-    tester,
-  ) async {
+      addTearDown(() => directory.delete(recursive: true));
+      final store = LocalStore(directory);
+      return ResolutionTestHost(store, await HostIdentity.load(store))
+        ..active = false;
+    }))!;
+    addTearDown(host.dispose);
     tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(310, 620);
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    final controller = ReceiverController(LocalStore(Directory.systemTemp));
-    addTearDown(controller.dispose);
-
+    tester.view.physicalSize = const Size(400, 650);
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(
       MaterialApp(
         theme: aeduxTheme(),
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context)
-              .copyWith(textScaler: const TextScaler.linear(2)),
+              .copyWith(textScaler: TextScaler.linear(2)),
           child: child!,
         ),
-        home: ReceiverPage(controller),
+        home: HostPage(host),
       ),
     );
+    final semantics = tester.ensureSemantics();
+    final standalone = find.text('Show connection QR');
+    await tester.ensureVisible(standalone);
+    await tester.tap(standalone);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byType(QrImageView));
+    await tester.pumpAndSettle();
+    final qrLabel = find.byWidgetPredicate(
+      (widget) =>
+          widget is Semantics && widget.properties.label == 'Connection QR',
+    );
+    expect(tester.getSemantics(qrLabel).label, 'Connection QR');
+    semantics.dispose();
+    await tester.ensureVisible(find.text('Close QR'));
+    await tester.tap(find.text('Close QR'));
+    await tester.pumpAndSettle();
 
-    await tester.scrollUntilVisible(
-      find.text('Enter code manually'),
-      160,
-      scrollable: find
-          .ancestor(
-            of: find.byType(SliverList),
-            matching: find.byType(Scrollable),
-          )
-          .first,
+    final id = randomToken();
+    const phone = 'Phone with a long name';
+    host.connectionPrompt = (
+      id: id,
+      name: phone,
+      transport: LinkTransport.lan,
+      generateQr: true,
     );
-    await tester.ensureVisible(find.text('Enter code manually'));
+    host.update();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Enter code manually'));
+    expect(find.text('Generate a connection QR for $phone?'), findsOneWidget);
+    expect(find.text('Approve'), findsNothing);
+    final generate = find.widgetWithText(CloudButton, 'Generate QR');
+    await tester.ensureVisible(generate);
+    await _focusControl(tester, generate);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
-    expect(find.text('Enter pairing code'), findsOneWidget);
-    for (final field in ['Computer address', 'Full pairing code']) {
-      await tester.ensureVisible(find.text(field));
-      expect(find.text(field), findsOneWidget);
-    }
-    final submit = find.text('Request pairing');
-    await tester.ensureVisible(submit);
-    await tester.tap(submit);
-    await tester.pumpAndSettle();
-    expect(
-      find.text('Enter the IPv4 address shown on the computer.'),
-      findsOneWidget,
+    expect(find.byType(QrImageView), findsOneWidget);
+
+    host.inviteTransport = null;
+    host.connectionPrompt = (
+      id: id,
+      name: phone,
+      transport: LinkTransport.lan,
+      generateQr: false,
     );
-    final address = find.byType(TextField).first;
-    await tester.ensureVisible(address);
-    await tester.enterText(address, '192.0.2.1');
-    await tester.ensureVisible(submit);
-    await tester.tap(submit);
+    host.update();
     await tester.pumpAndSettle();
-    expect(find.text('Phone name'), findsNothing);
-    final error = find.text(
-      'Enter the full pairing code shown on the computer.',
-    );
-    await tester.ensureVisible(error);
-    expect(error, findsOneWidget);
+    expect(find.text('Start Extend with $phone?'), findsOneWidget);
+    expect(find.text('Connection over Wi-Fi'), findsOneWidget);
+    expect(find.text('Generate QR'), findsNothing);
+    await tester.ensureVisible(find.text('Decline'));
+    await tester.tap(find.text('Decline'));
+    await tester.pumpAndSettle();
+    expect(host.decision, isFalse);
+    expect(find.text('Paired devices'), findsNothing);
+    expect(find.text('Mirror'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('QR starts pairing and cancel stops a pending name lookup', (
+  testWidgets('Connection scanner supports keyboard cancel at 200% text', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(400, 650);
+    addTearDown(tester.view.reset);
+    final receiver = ReceiverController();
+    addTearDown(receiver.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: aeduxTheme(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: ReceiverPage(receiver),
+      ),
+    );
+    final scan = find.widgetWithText(CloudButton, 'Scan connection QR');
+    await tester.scrollUntilVisible(
+      scan,
+      160,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(scan);
+    await tester.pumpAndSettle();
+    final cancel = find.widgetWithText(CloudButton, 'Cancel');
+    await tester.scrollUntilVisible(
+      cancel,
+      160,
+      scrollable: find.byType(Scrollable).first,
+    );
+    final semantics = tester.ensureSemantics();
+    try {
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSemantics(find.text('Cancel')).label,
+        contains('Cancel'),
+      );
+    } finally {
+      semantics.dispose();
+    }
+    await _focusControl(tester, cancel);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byType(MobileScanner), findsNothing);
+    expect(scan, findsOneWidget);
+  });
+
+  testWidgets('Nearby tap waits for QR then approval and starts Extend', (
     tester,
   ) async {
     const channel = MethodChannel('aedux/device_info');
-    final lookup = Completer<String>();
     final messenger = tester.binding.defaultBinaryMessenger;
-    var nameRequests = 0;
-    messenger.setMockMethodCallHandler(channel, (call) {
-      expect(call.method, 'deviceName');
-      nameRequests++;
-      return lookup.future;
-    });
+    messenger.setMockMethodCallHandler(channel, (_) async => 'Test phone');
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    final controller = ReceiverController(LocalStore(Directory.systemTemp));
-    addTearDown(controller.dispose);
-    final navigator = GlobalKey<NavigatorState>();
+    final endpoint = HostAddress('192.0.2.2', 'a' * 64);
+    final computer = DiscoveredHost(endpoint, 'Studio');
+    final client = _Client();
+    final session = _Session();
+    final receiver = ReceiverController(
+      openClient: (_) => client,
+      session: session,
+    )..nearby = [computer];
+    addTearDown(receiver.dispose);
     await tester.pumpWidget(
-      MaterialApp(
-        navigatorKey: navigator,
-        theme: aeduxTheme(),
-        home: ReceiverPage(controller),
+      MaterialApp(theme: aeduxTheme(), home: ReceiverPage(receiver)),
+    );
+    await tester.tap(find.text('Studio'));
+    await tester.pump();
+    expect(find.text('Waiting for a connection QR'), findsOneWidget);
+    final id = client.calls.first.$2['session'];
+    expect(client.calls.first.$1, '/connection/qr');
+
+    client.next = 'qrReady';
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text('Scan QR'));
+    await tester.pumpAndSettle();
+    final scanner = tester.widget<MobileScanner>(find.byType(MobileScanner));
+    void scan(HostAddress address) => scanner.onDetect!(
+      BarcodeCapture(
+        barcodes: [
+          Barcode(rawValue: ConnectionInvite(address, randomToken()).qr),
+        ],
       ),
     );
-    await tester.tap(find.text('Scan pairing code'));
-    await tester.pumpAndSettle();
-    navigator.currentState!.pop<ScanResult>((
-      invite: PairInvite(HostAddress('192.0.2.1', 'a' * 64), '123456'),
-    ));
-    await tester.pumpAndSettle();
-    expect(nameRequests, 1);
-    expect(find.text('Approve on your computer'), findsOneWidget);
-    expect(find.text('Phone name'), findsNothing);
+    scan(HostAddress('192.0.2.3', 'b' * 64));
+    await tester.pump();
+    expect(find.text('Scan the QR on the selected computer.'), findsOneWidget);
+    expect(
+      client.calls.where((call) => call.$1 == '/connection/request'),
+      isEmpty,
+    );
 
-    await tester.tap(find.text('Cancel'));
-    lookup.complete('Test phone');
+    client.next = 'waiting';
+    scan(endpoint);
     await tester.pumpAndSettle();
-    expect(find.text('Choose a computer'), findsOneWidget);
-    expect(controller.pairing, isFalse);
-    expect(controller.message, isNull);
+    expect(find.text('Approve on your computer'), findsOneWidget);
+    expect(session.connectedId, isNull);
+    expect(
+      client.calls
+          .firstWhere((call) => call.$1 == '/connection/request')
+          .$2['session'],
+      id,
+    );
+    client.next = 'approved';
+    await tester.pump(const Duration(seconds: 1));
+    expect(session.connectedId, id);
+    expect(find.text('Connecting…'), findsOneWidget);
   });
 
   testWidgets(
-    'Manual pairing keeps draft and focus through resize and a rejected code',
+    'Cancel during QR submission clears the host request after submission',
     (tester) async {
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(528, 620);
-      addTearDown(tester.view.reset);
-      final trigger = FocusNode();
-      addTearDown(trigger.dispose);
-      var response = Completer<PairingOutcome>();
-      final submitted = <PairInvite>[];
-      var cancelled = 0;
+      const channel = MethodChannel('aedux/device_info');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async => 'Test phone');
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final endpoint = HostAddress('192.0.2.2', 'a' * 64);
+      final client = _Client()..submission = Completer<Json>();
+      final receiver = ReceiverController(openClient: (_) => client);
+      addTearDown(receiver.dispose);
       await tester.pumpWidget(
-        MaterialApp(
-          theme: aeduxTheme(),
-          home: Scaffold(
-            body: Builder(
-              builder: (context) => CloudButton(
-                focusNode: trigger,
-                onPressed: () => showAdaptiveForm<void>(
-                  context,
-                  (_) => ReceiverPairingForm(
-                    onRequest: (invite) {
-                      submitted.add(invite);
-                      return response.future;
-                    },
-                    onCancel: () => cancelled++,
-                  ),
-                ),
-                child: const Text('Open form'),
-              ),
-            ),
-          ),
+        MaterialApp(theme: aeduxTheme(), home: ReceiverPage(receiver)),
+      );
+      await tester.tap(find.text('Scan connection QR'));
+      await tester.pumpAndSettle();
+      tester.widget<MobileScanner>(find.byType(MobileScanner)).onDetect!(
+        BarcodeCapture(
+          barcodes: [
+            Barcode(rawValue: ConnectionInvite(endpoint, randomToken()).qr),
+          ],
         ),
       );
-      trigger.requestFocus();
-      await tester.pump();
-      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
-      expect(find.byTooltip('Close'), findsOneWidget);
-      expect(tester.getSize(find.byType(SingleChildScrollView)).width, 480);
-
-      final address = find.byType(TextField).first;
-      final code = find.byType(TextField).last;
-      String value(Finder field) =>
-          tester.widget<TextField>(field).controller!.text;
-      await tester.enterText(address, '192.0.2.1');
-      await tester.enterText(code, 'AAAA-AAAA-AAAA-AAAA-123456');
-      tester.widget<TextField>(code).controller!.selection =
-          const TextSelection(baseOffset: 2, extentOffset: 6);
-      final codeFocus = tester
-          .widget<EditableText>(find.byType(EditableText).last)
-          .focusNode;
-      expect(codeFocus.hasFocus, isTrue);
-      tester.view.viewInsets = const FakeViewPadding(bottom: 180);
-      await tester.pumpAndSettle();
-      expect(find.byTooltip('Back'), findsOneWidget);
-      expect(codeFocus.hasFocus, isTrue);
-      expect(tester.getBottomLeft(code).dy, lessThanOrEqualTo(440));
-      expect(
-        tester.widget<TextField>(code).controller!.selection,
-        const TextSelection(baseOffset: 2, extentOffset: 6),
-      );
-      tester.view.resetViewInsets();
-      tester.view.physicalSize = const Size(527, 620);
-      await tester.pumpAndSettle();
-      expect(find.byTooltip('Back'), findsOneWidget);
-      tester.view.physicalSize = const Size(528, 620);
-      await tester.pumpAndSettle();
-      expect(find.byTooltip('Close'), findsOneWidget);
-
-      final submit = find.text('Request pairing');
-      await tester.tap(submit);
-      await tester.pumpAndSettle();
-      expect(submitted, hasLength(1));
       expect(find.text('Approve on your computer'), findsOneWidget);
-      response.complete((
-        approved: false,
-        failure: const PairingCodeException(
-          'Pairing code is invalid or expired.',
-          403,
-        ),
-      ));
-      await tester.pumpAndSettle();
-      expect(
-        tester.widget<TextField>(code).decoration!.errorText,
-        contains('invalid or expired'),
-      );
-      expect(value(address), '192.0.2.1');
-      expect(value(code), submitted.single.manualCode);
-
-      response = Completer<PairingOutcome>();
-      await tester.ensureVisible(submit);
-      await tester.tap(submit);
-      await tester.pumpAndSettle();
+      expect(client.calls.single.$1, '/connection/request');
       await tester.tap(find.text('Cancel'));
-      response.complete((approved: false, failure: null));
       await tester.pumpAndSettle();
-      expect(cancelled, 1);
-      expect(trigger.hasFocus, isTrue);
-
-      response = Completer<PairingOutcome>();
-      await tester.tap(find.text('Open form'));
-      await tester.pumpAndSettle();
-      await tester.enterText(address, '192.0.2.1');
-      await tester.enterText(code, 'AAAA-AAAA-AAAA-AAAA-123456');
-      await tester.tap(submit);
-      response.complete((approved: true, failure: null));
-      await tester.pumpAndSettle();
-      expect(find.text('Enter pairing code'), findsNothing);
-      expect(tester.takeException(), isNull);
+      expect(find.text('Choose a computer'), findsOneWidget);
+      client.submission!.complete({});
+      await tester.pump();
+      expect(client.calls.last.$1, '/connection/cancel');
+      expect(client.calls.last.$2['session'], client.calls.first.$2['session']);
     },
   );
 
@@ -589,13 +520,15 @@ void main() {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(600, 620);
     addTearDown(tester.view.reset);
-    final receiver = ReceiverController(LocalStore(Directory.systemTemp))
-      ..selected = PairedHost(
-        HostAddress('192.0.2.1', 'a' * 64, transport: LinkTransport.usb),
-        'Test computer',
-        'test-token',
+    final session = _Session()
+      ..endpoint = HostAddress(
+        '192.0.2.1',
+        'a' * 64,
+        transport: LinkTransport.usb,
       )
+      ..transport = LinkTransport.usb
       ..state = ReceiverState.reconnecting;
+    final receiver = ReceiverController(session: session);
     addTearDown(receiver.dispose);
     await tester.pumpWidget(
       MaterialApp(theme: aeduxTheme(), home: ReceiverPage(receiver)),
@@ -618,101 +551,8 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(field, findsNothing);
-    expect(receiver.selected!.host.address, '192.0.2.1');
+    expect(receiver.activeHost!.address, '192.0.2.1');
     expect(receiver.state, ReceiverState.reconnecting);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('Offline computer nickname can be retried, saved and cleared', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(310, 620);
-    addTearDown(tester.view.reset);
-    final store = _NicknameTestStore();
-    final hosts = ReceiverSavedHosts(store);
-    final controller = ReceiverController(store, hosts: hosts);
-    addTearDown(controller.dispose);
-    final computer = PairedHost(
-      HostAddress('192.0.2.1', 'a' * 64),
-      'Workstation',
-      'test-token',
-    );
-    hosts.remember(computer);
-    controller.selected = computer;
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: aeduxTheme(),
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context)
-              .copyWith(textScaler: const TextScaler.linear(2)),
-          child: child!,
-        ),
-        home: ReceiverPage(controller),
-      ),
-    );
-
-    Future<void> openEditor() async {
-      final edit = find.text('Edit nickname');
-      await tester.scrollUntilVisible(
-        edit,
-        100,
-        scrollable: find
-            .ancestor(
-              of: find.byType(SliverList),
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
-      await tester.ensureVisible(edit);
-      await tester.pumpAndSettle();
-      await tester.tap(edit);
-      await tester.pumpAndSettle();
-    }
-
-    await openEditor();
-    tester.view.viewInsets = const FakeViewPadding(bottom: 240);
-    await tester.pumpAndSettle();
-    final field = find.byType(TextField);
-    final save = find.widgetWithText(FilledButton, 'Save');
-    await tester.enterText(field, '  Studio  ');
-    store.rejectSave = true;
-    await tester.tap(save);
-    await tester.pumpAndSettle();
-    expect(find.text('Could not save the nickname.'), findsOneWidget);
-    expect(controller.selected?.displayName, 'Workstation');
-    expect(tester.takeException(), isNull);
-
-    store.rejectSave = false;
-    await tester.tap(save);
-    tester.view.resetViewInsets();
-    await tester.pumpAndSettle();
-    expect(controller.selected?.displayName, 'Studio');
-    final receiverScroll = find
-        .ancestor(
-          of: find.byType(SliverList),
-          matching: find.byType(Scrollable),
-        )
-        .first;
-    await tester.scrollUntilVisible(
-      find.text('Studio'),
-      -160,
-      scrollable: receiverScroll,
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Studio').hitTestable(), findsOneWidget);
-    await openEditor();
-    await tester.enterText(field, '');
-    await tester.tap(save);
-    await tester.pumpAndSettle();
-    expect(controller.selected?.displayName, 'Workstation');
-    await tester.scrollUntilVisible(
-      find.text('Workstation'),
-      -160,
-      scrollable: receiverScroll,
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Workstation').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -769,17 +609,12 @@ void main() {
     tester.view.physicalSize = const Size(760, 760);
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    final store = LocalStore(Directory.systemTemp);
-    final hosts = ReceiverSavedHosts(store);
-    final controller = ReceiverController(store, hosts: hosts);
-    addTearDown(controller.dispose);
-    final computer = PairedHost(
-      HostAddress('192.0.2.1', List.filled(64, 'a').join()),
+    final computer = DiscoveredHost(
+      HostAddress('192.0.2.1', 'a' * 64),
       'Engineering workstation with a long name for the conference room display',
-      'test-token',
     );
-    hosts.remember(computer);
-    controller.selected = computer;
+    final controller = ReceiverController()..nearby = [computer];
+    addTearDown(controller.dispose);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -805,24 +640,24 @@ void main() {
       ),
     );
 
-    final paired = find.text('Paired computers');
-    final connect = find.text('Connect');
-    expect(tester.getTopLeft(paired).dx, lessThan(370));
+    final nearby = find.text('Nearby computers');
+    final connect = find.text('Scan connection QR');
+    expect(tester.getTopLeft(nearby).dx, lessThan(370));
     expect(tester.getTopLeft(connect).dx, greaterThan(390));
     final connectFocus = await _focusControl(
       tester,
-      find.widgetWithText(CloudButton, 'Connect'),
+      find.widgetWithText(CloudButton, 'Scan connection QR'),
     );
 
     tester.view.physicalSize = const Size(390, 760);
     await tester.pumpAndSettle();
     expect(
       tester.getTopLeft(connect).dy,
-      greaterThan(tester.getTopLeft(paired).dy),
+      lessThan(tester.getTopLeft(nearby).dy),
     );
-    expect(controller.selected, same(computer));
+    expect(controller.nearby.single, same(computer));
     expect(FocusManager.instance.primaryFocus, same(connectFocus));
-    final settings = find.byKey(const PageStorageKey('receiver-settings'));
+    final settings = find.byKey(const PageStorageKey('receiver-actions'));
     final computers = find.byKey(const PageStorageKey('receiver-computers'));
     for (final (size, paneWidth) in [
       (const Size(599, 760), null),
@@ -840,10 +675,10 @@ void main() {
         expect(tester.getTopLeft(settings).dy, tester.getTopLeft(computers).dy);
         expect(
           tester.getTopLeft(connect).dx,
-          greaterThan(tester.getTopLeft(paired).dx),
+          greaterThan(tester.getTopLeft(nearby).dx),
         );
       }
-      expect(controller.selected, same(computer));
+      expect(controller.nearby.single, same(computer));
     }
     expect(tester.takeException(), isNull);
   });

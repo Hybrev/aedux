@@ -136,8 +136,8 @@ struct CaptureSignal {
 class CaptureFrames::Impl {
  public:
   Impl(scoped_refptr<RTCVideoSource> source, const GraphicsCaptureItem& item,
-              int resolution, int frame_rate, bool diagnostics)
-      : source_(std::move(source)), resolution_(resolution), diagnostics_(diagnostics),
+              int frame_rate, bool diagnostics)
+      : source_(std::move(source)), diagnostics_(diagnostics),
         frame_interval_(std::chrono::microseconds(1000000 / frame_rate)),
         repeat_cadence_(frame_interval_), item_(item), size_(item.Size()) {
     constexpr UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -151,10 +151,9 @@ class CaptureFrames::Impl {
     check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(), inspectable.put()));
     direct_device_ = inspectable.as<IDirect3DDevice>();
 
-    if (resolution == AEDUX_NATIVE_RESOLUTION &&
-        (!AeduxValidMonitorSize(size_.Width, size_.Height) || !ApplyResolution(resolution))) {
-      winrt::throw_hresult(E_FAIL);
-    }
+    if (!AeduxValidMonitorSize(size_.Width, size_.Height)) winrt::throw_hresult(E_FAIL);
+    const AeduxFrameSize input{size_.Width, size_.Height};
+    ConfigureLayout(input, AeduxStreamSize(input.width, input.height, AEDUX_NATIVE_RESOLUTION));
 
     try {
       pool_ = Direct3D11CaptureFramePool::CreateFreeThreaded(
@@ -180,20 +179,6 @@ class CaptureFrames::Impl {
   }
 
   ~Impl() { Stop(); }
-
-  bool BeginResolutionUpdate(int resolution) {
-    std::lock_guard lock(signal_->mutex);
-    if (signal_->stopping) return false;
-    resolution_update_ = resolution;
-    resolution_result_.reset();
-    signal_->changed.notify_one();
-    return true;
-  }
-
-  std::optional<bool> PollResolutionUpdate() {
-    std::lock_guard lock(signal_->mutex);
-    return resolution_result_;
-  }
 
  private:
   struct StagingSlot {
@@ -228,17 +213,15 @@ class CaptureFrames::Impl {
       OutputDebugStringA("Aedux: Windows capture worker could not initialize COM\n");
       std::lock_guard lock(signal_->mutex);
       signal_->stopping = true;
-      resolution_result_ = false;
       return;
     }
 
     while (true) {
       bool arrived;
-      std::optional<int> resolution;
       {
         std::unique_lock lock(signal_->mutex);
         const auto wake = [this] {
-          return signal_->stopping || signal_->frame_arrived || resolution_update_.has_value();
+          return signal_->stopping || signal_->frame_arrived;
         };
         if (ReadingBack()) {
           signal_->changed.wait_for(lock, std::chrono::milliseconds(1), wake);
@@ -249,18 +232,12 @@ class CaptureFrames::Impl {
         } else {
           signal_->changed.wait(lock, wake);
         }
-        if (signal_->stopping) {
-          if (resolution_update_) resolution_result_ = false;
-          break;
-        }
+        if (signal_->stopping) break;
         arrived = std::exchange(signal_->frame_arrived, false);
-        resolution = std::exchange(resolution_update_, std::nullopt);
       }
 
-      bool resolution_applied = false;
       try {
         if (arrived) DrainCapture();
-        if (resolution) resolution_applied = ApplyResolution(*resolution);
         DeliverReady();
         if (pending_ && Clock::now() >= next_submission_) {
           for (auto& slot : slots_) {
@@ -275,10 +252,6 @@ class CaptureFrames::Impl {
       } catch (...) {
         // An interrupted capture can leave queued frames tied to a lost surface.
         InvalidateFrames();
-      }
-      if (resolution) {
-        std::lock_guard lock(signal_->mutex);
-        resolution_result_ = resolution_applied && !signal_->stopping;
       }
     }
 
@@ -308,7 +281,7 @@ class CaptureFrames::Impl {
     if (!deadline || now < *deadline || pending_ || ReadingBack()) return;
     {
       std::lock_guard lock(signal_->mutex);
-      if (signal_->stopping || signal_->frame_arrived || resolution_update_) return;
+      if (signal_->stopping || signal_->frame_arrived) return;
     }
     // The custom source stamps each submission. The owned I420 pixels can be reused.
     source_->OnCapturedFrame(last_frame_);
@@ -370,21 +343,6 @@ class CaptureFrames::Impl {
     ClearRepeat();
   }
 
-  bool ApplyResolution(int resolution) {
-    const auto input = layout_ready_ ? input_ : AeduxFrameSize{size_.Width, size_.Height};
-    const auto output = AeduxStreamSize(input.width, input.height, resolution);
-    if (!output.width || !output.height) return false;
-    try {
-      if (!layout_ready_ || output.width != output_.width || output.height != output_.height) {
-        ConfigureLayout(input, output);
-      }
-      resolution_ = resolution;
-      return true;
-    } catch (...) {
-      return false;
-    }
-  }
-
   void Submit(StagingSlot& slot) {
     auto frame = std::exchange(pending_, Direct3D11CaptureFrame{nullptr});
     const auto surface = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
@@ -395,7 +353,7 @@ class CaptureFrames::Impl {
     const AeduxFrameSize input{
         std::min(size_.Width, static_cast<int>(desc.Width)),
         std::min(size_.Height, static_cast<int>(desc.Height))};
-    const auto output = AeduxStreamSize(input.width, input.height, resolution_);
+    const auto output = AeduxStreamSize(input.width, input.height, AEDUX_NATIVE_RESOLUTION);
     if (output.width < 2 || output.height < 2) return;
     if (!layout_ready_ || input.width != input_.width || input.height != input_.height) {
       ConfigureLayout(input, output);
@@ -475,7 +433,6 @@ class CaptureFrames::Impl {
   }
 
   scoped_refptr<RTCVideoSource> source_;
-  int resolution_;
   CaptureDiagnostics diagnostics_;
   const std::chrono::microseconds frame_interval_;
   FrameRepeatCadence repeat_cadence_;
@@ -490,8 +447,6 @@ class CaptureFrames::Impl {
   GraphicsCaptureItem::Closed_revoker closed_;
   std::shared_ptr<CaptureSignal> signal_ = std::make_shared<CaptureSignal>();
   std::thread worker_;
-  std::optional<int> resolution_update_;
-  std::optional<bool> resolution_result_;
   Direct3D11CaptureFrame pending_{nullptr};
   std::array<StagingSlot, 2> slots_;
   std::unique_ptr<VideoScaler> scaler_;
@@ -507,11 +462,11 @@ class CaptureFrames::Impl {
 };
 
 CaptureFrames::CaptureFrames(scoped_refptr<RTCVideoSource> source, HMONITOR monitor,
-                             int resolution, int frame_rate, bool diagnostics) {
+                             int frame_rate, bool diagnostics) {
   const auto interop = get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
   GraphicsCaptureItem item{nullptr};
   check_hresult(interop->CreateForMonitor(monitor, guid_of<GraphicsCaptureItem>(), put_abi(item)));
-  impl_ = std::make_unique<Impl>(std::move(source), item, resolution, frame_rate, diagnostics);
+  impl_ = std::make_unique<Impl>(std::move(source), item, frame_rate, diagnostics);
 }
 
 CaptureFrames::~CaptureFrames() = default;
@@ -524,11 +479,4 @@ bool CaptureFrames::IsSupported() {
   }
 }
 
-bool CaptureFrames::BeginResolutionUpdate(int resolution) {
-  return impl_->BeginResolutionUpdate(resolution);
-}
-
-std::optional<bool> CaptureFrames::PollResolutionUpdate() {
-  return impl_->PollResolutionUpdate();
-}
 }  // namespace aedux

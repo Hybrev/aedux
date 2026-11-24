@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:aedux/platform/desktop_capture.dart';
 import 'package:aedux/session/display_size.dart';
-import 'package:aedux/session/local_link.dart';
 import 'package:aedux/session/peer.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -16,10 +15,8 @@ Future<void> main() async {
     await Future<void>.delayed(const Duration(seconds: 15));
     for (var cycle = 1; cycle <= 10; cycle++) {
       final desktop = await capture.start(
-        DisplayMode.extend,
-        null,
         resolution: StreamResolution.p720,
-        extendSize: DisplaySize.parse({'width': 2160, 'height': 1854}),
+        extendSize: DisplaySize.parse({'width': 2160, 'height': 1854})!,
       );
       RTCPeerConnection? receiver;
       HostPeer? sender;

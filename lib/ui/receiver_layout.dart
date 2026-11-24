@@ -8,17 +8,13 @@ import 'shared.dart';
 class ReceiverLayout extends StatefulWidget {
   const ReceiverLayout({
     super.key,
-    this.pairedDevices,
     required this.nearbyDevices,
-    this.settings,
-    required this.pairingActions,
+    required this.connectionActions,
     this.message,
   });
 
-  final Widget? pairedDevices;
   final Widget nearbyDevices;
-  final Widget? settings;
-  final Widget pairingActions;
+  final Widget connectionActions;
   final Widget? message;
 
   @override
@@ -26,9 +22,7 @@ class ReceiverLayout extends StatefulWidget {
 }
 
 class _ReceiverLayoutState extends State<ReceiverLayout> {
-  final _paired = GlobalKey();
   final _nearby = GlobalKey();
-  final _settings = GlobalKey();
   final _actions = GlobalKey();
 
   static const _inset = 24.0;
@@ -52,26 +46,23 @@ class _ReceiverLayoutState extends State<ReceiverLayout> {
                 paneSpace >= 2 * minPaneWidth));
     final wide = width >= 840 && paneSpace * .4 >= minPaneWidth;
 
-    final paired = widget.pairedDevices == null
-        ? null
-        : KeyedSubtree(key: _paired, child: widget.pairedDevices!);
     final nearby = KeyedSubtree(key: _nearby, child: widget.nearbyDevices);
-    final settings = widget.settings == null
-        ? null
-        : KeyedSubtree(key: _settings, child: widget.settings!);
-    final actions = KeyedSubtree(key: _actions, child: widget.pairingActions);
+    final actions = KeyedSubtree(
+      key: _actions,
+      child: widget.connectionActions,
+    );
 
     final Widget page;
     if (split) {
       final computers = _ReceiverPane(
         storageKey: 'receiver-computers',
         inset: hinge == null ? 0 : _inset,
-        sections: [const ScreenTitle('Choose a computer'), ?paired, nearby],
+        sections: [const ScreenTitle('Choose a computer'), nearby],
       );
       final controls = _ReceiverPane(
-        storageKey: 'receiver-settings',
+        storageKey: 'receiver-actions',
         inset: hinge == null ? 0 : _inset,
-        sections: [?widget.message, ?settings, actions],
+        sections: [?widget.message, actions],
       );
       final rtl = Directionality.of(context) == TextDirection.rtl;
       page = Scaffold(
@@ -113,7 +104,7 @@ class _ReceiverLayoutState extends State<ReceiverLayout> {
       page = SetupPage(
         title: 'Choose a computer',
         sections:
-            [?widget.message, ?paired, ?settings, nearby, actions]
+            [?widget.message, actions, nearby]
                 .expand((section) => [section, const SizedBox(height: _inset)])
                 .toList()
               ..removeLast(),

@@ -25,12 +25,12 @@
 	<key>NSHumanReadableCopyright</key>
 	<string>$(PRODUCT_COPYRIGHT)</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Connect and stream your desktop to a paired Android phone on your local network.</string>
+	<string>Find Aedux on your local network and connect your Android phone as an extended display.</string>
 	<key>NSMainNibFile</key>
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>Aedux captures your selected Mac display to stream it to your paired Android device.</string>
+	<string>Aedux captures its virtual monitor to show your extended desktop on your Android phone.</string>
 </dict>
 </plist>

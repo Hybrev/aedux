@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:aedux/session/local_link.dart';
 import 'package:aedux/session/receiver_controller.dart';
+import 'package:aedux/session/receiver_session.dart';
 import 'package:aedux/session/receiver_performance.dart';
 import 'package:aedux/ui/shared.dart';
 import 'package:aedux/ui/viewer.dart';
@@ -38,7 +39,7 @@ void main() {
         'Show session controls',
       ),
       (ReceiverState.reconnecting, 'Reconnecting…', 'Disconnect'),
-      (ReceiverState.failed, 'Connection lost', 'Retry'),
+      (ReceiverState.failed, 'Connection lost', 'Back to connections'),
     ]) {
       testWidgets('$label viewer shows ${state.name}', (tester) async {
         await tester.binding.setSurfaceSize(size);
@@ -51,7 +52,6 @@ void main() {
               size: size,
               preview: preview,
               state: state,
-              onRetry: () {},
               onDisconnect: () {},
             ),
           );
@@ -64,7 +64,7 @@ void main() {
           } else {
             expect(find.text(status), findsOneWidget);
             expect(
-              find.textContaining('Mirrored desktop · Wi-Fi'),
+              find.textContaining('Extended desktop · Wi-Fi'),
               findsOneWidget,
             );
             expect(find.bySemanticsLabel(action), findsOneWidget);
@@ -114,57 +114,38 @@ void main() {
     }
   }
 
-  testWidgets('Retry and disconnect support touch and ordered keyboard focus', (
+  testWidgets('Return to connections supports keyboard and touch', (
     tester,
   ) async {
     const size = Size(1040, 620);
     await tester.binding.setSurfaceSize(size);
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    var retries = 0;
-    var disconnects = 0;
-    var state = ReceiverState.failed;
+    var exits = 0;
     await tester.pumpWidget(
-      StatefulBuilder(
-        builder: (context, setState) => _fixture(
-          size: size,
-          state: state,
-          onRetry: () => setState(() {
-            retries++;
-            state = ReceiverState.connecting;
-          }),
-          onDisconnect: () => disconnects++,
-        ),
+      _fixture(
+        size: size,
+        state: ReceiverState.failed,
+        onDisconnect: () => exits++,
       ),
     );
-    final retry = find.widgetWithText(FilledButton, 'Retry');
-    final choose = find.widgetWithText(FilledButton, 'Choose another device');
+    final back = find.widgetWithText(FilledButton, 'Back to connections');
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.pump();
     final toggle = find.widgetWithIcon(IconButton, Icons.close);
     expect(tester.widget<IconButton>(toggle).focusNode!.hasFocus, isTrue);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
-    expect(retry, findsNothing);
+    expect(back, findsNothing);
     expect(find.byTooltip('Show session controls'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.pump();
-    expect(tester.widget<FilledButton>(retry).focusNode!.hasFocus, isTrue);
-    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
-    await tester.pump();
-    expect(tester.widget<FilledButton>(choose).focusNode!.hasFocus, isTrue);
-    await tester.tap(find.text('Retry'));
-    await tester.pumpAndSettle();
-    expect(retries, 1);
-
-    final disconnect = find.widgetWithText(FilledButton, 'Disconnect');
-    expect(tester.widget<FilledButton>(disconnect).focusNode!.hasFocus, isTrue);
+    expect(tester.widget<FilledButton>(back).focusNode!.hasFocus, isTrue);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
-    expect(disconnects, 1);
-    await tester.tap(find.text('Disconnect'));
-    expect(disconnects, 2);
+    await tester.tap(back);
+    expect(exits, 2);
   });
 
   testWidgets('Panel toggle docks at edges and preserves the stream', (
@@ -179,12 +160,7 @@ void main() {
       StatefulBuilder(
         builder: (context, setState) {
           update = setState;
-          return _fixture(
-            size: size,
-            state: state,
-            onRetry: () {},
-            onDisconnect: () {},
-          );
+          return _fixture(size: size, state: state, onDisconnect: () {});
         },
       ),
     );
@@ -228,7 +204,7 @@ void main() {
     expect(tester.getCenter(show).dy, closeTo(dockHeight, 1));
     update(() => state = ReceiverState.failed);
     await tester.pumpAndSettle();
-    expect(find.text('Retry'), findsOneWidget);
+    expect(find.text('Back to connections'), findsOneWidget);
     expect(close, findsOneWidget);
     expect(show, findsNothing);
 
@@ -257,7 +233,6 @@ void main() {
           displayFeatures: features,
           scale: scale,
           reduceMotion: true,
-          onRetry: () {},
           onDisconnect: () {},
         ),
       );
@@ -343,7 +318,6 @@ void main() {
             scale: scale,
             transport: LinkTransport.usb,
             onUpdateUsbAddress: () => updateAddress++,
-            onRetry: () {},
             onDisconnect: () {},
           ),
         );
@@ -408,12 +382,7 @@ void main() {
 
       Future<void> render(ReceiverState state) async {
         await tester.pumpWidget(
-          _fixture(
-            size: size,
-            state: state,
-            onRetry: () {},
-            onDisconnect: () {},
-          ),
+          _fixture(size: size, state: state, onDisconnect: () {}),
         );
         await tester.pumpAndSettle();
       }
@@ -446,7 +415,7 @@ void main() {
       expect(keepScreenOnCalls, [true, false]);
       expect(close, findsOneWidget);
       expect(show, findsNothing);
-      expect(find.text('Retry').hitTestable(), findsOneWidget);
+      expect(find.text('Back to connections').hitTestable(), findsOneWidget);
       await render(ReceiverState.connecting);
       expect(keepScreenOnCalls, [true, false]);
       await render(ReceiverState.connected);
@@ -467,21 +436,26 @@ void main() {
     });
   }
 
-  test('Disconnect cancels a retry still waiting for cleanup', () async {
-    final controller = ReceiverController(LocalStore(Directory.systemTemp));
-    addTearDown(controller.dispose);
-    controller.selected = PairedHost(
-      HostAddress('192.0.2.1', List.filled(64, 'a').join()),
-      'Studio Mac',
-      'test-token',
-    );
-    controller.state = ReceiverState.failed;
+  testWidgets('Disconnect cancels approved startup still waiting for cleanup', (
+    tester,
+  ) async {
+    final session = ReceiverSession(clientFor: (_) => _ClosedSessionClient())
+      ..state = ReceiverState.failed;
+    addTearDown(session.dispose);
     final states = <ReceiverState>[];
-    controller.addListener(() => states.add(controller.state));
-    final retry = controller.connect();
-    expect(controller.state, ReceiverState.connecting);
-    await controller.disconnect();
-    await retry;
+    session.addListener(() => states.add(session.state));
+    final opening = session.connect(
+      ApprovedConnection(
+        HostAddress('192.0.2.1', 'a' * 64),
+        'Studio Mac',
+        randomToken(),
+      ),
+      randomToken(),
+      readDisplaySize: () => null,
+    );
+    expect(session.state, ReceiverState.connecting);
+    await session.disconnect();
+    await opening;
     expect(states, [ReceiverState.connecting, ReceiverState.idle]);
   });
 
@@ -521,7 +495,6 @@ void main() {
           _fixture(
             size: size,
             state: state,
-            onRetry: () {},
             onDisconnect: () {},
             padding: const EdgeInsets.only(top: 24),
             performance: readings,
@@ -602,7 +575,6 @@ void main() {
             padding: const EdgeInsets.only(left: 42),
             scale: scale,
             reduceMotion: true,
-            onRetry: () {},
             onDisconnect: () {},
           ),
         );
@@ -665,7 +637,6 @@ void main() {
       _fixture(
         size: size,
         state: ReceiverState.connected,
-        onRetry: () {},
         onDisconnect: () {},
         videoAspectRatio: aspectRatio,
         reduceMotion: true,
@@ -698,7 +669,6 @@ Future<void> _loadFont(String family, String path) {
 Widget _fixture({
   required Size size,
   required ReceiverState state,
-  required VoidCallback onRetry,
   required VoidCallback onDisconnect,
   GlobalKey? preview,
   String device = 'Studio Mac',
@@ -734,11 +704,9 @@ Widget _fixture({
         key: preview,
         child: SessionViewer(
           device: device,
-          mode: DisplayMode.mirror,
           state: state,
           transport: transport,
           onUpdateUsbAddress: onUpdateUsbAddress,
-          onRetry: onRetry,
           onDisconnect: onDisconnect,
           performance: performance,
           onPerformanceHudChanged: onPerformanceHudChanged,
@@ -798,4 +766,20 @@ class _SyntheticDesktop extends StatelessWidget {
       ),
     ),
   );
+}
+
+class _ClosedSessionClient extends Fake implements LocalClient {
+  @override
+  Future<Json> post(
+    String path,
+    Json data, {
+    String? token,
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    expect(path, '/session/end');
+    return {};
+  }
+
+  @override
+  void close() {}
 }

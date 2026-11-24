@@ -5,9 +5,9 @@ import 'package:material_ui/material_ui.dart';
 import '../session/local_link.dart';
 import '../session/receiver_controller.dart';
 import 'adaptive_form.dart';
+import 'connection_scanner.dart';
 import 'display_panes.dart';
 import 'receiver_layout.dart';
-import 'receiver_pairing.dart';
 import 'shared.dart';
 import 'viewer.dart';
 
@@ -21,61 +21,42 @@ class ReceiverPage extends StatefulWidget {
 }
 
 class _ReceiverPageState extends State<ReceiverPage> {
-  String? _pairComputer;
   bool _sessionEnded = false;
-  bool _manualOpen = false;
+  bool _scanning = false;
 
   ReceiverController get receiver => widget.receiver;
 
-  Future<void> _pairManually({DiscoveredHost? nearby}) async {
-    if (_manualOpen || receiver.pairing) return;
-    _manualOpen = true;
+  Future<void> _scan() async {
+    if (_scanning) return;
+    _scanning = true;
+    final nearbyRequest = receiver.nearbyRequest;
+    final expectedPin = receiver.expectedQrPin;
+    final readSize = viewerDisplaySizeReader(context);
+    final ConnectionInvite? invite;
     try {
-      await showAdaptiveForm<void>(
-        context,
-        (_) => ReceiverPairingForm(
-          nearby: nearby,
-          onRequest: (invite) => receiver.pair(invite, showFailure: false),
-          onCancel: receiver.cancelPairing,
+      invite = await Navigator.of(context).push<ConnectionInvite>(
+        MaterialPageRoute(
+          builder: (_) => ConnectionScanner(expectedPin: expectedPin),
         ),
       );
     } finally {
-      _manualOpen = false;
+      _scanning = false;
+    }
+    if (!mounted) return;
+    if (invite != null) {
+      await receiver.connectQr(
+        invite,
+        nearbyRequest: nearbyRequest,
+        readDisplaySize: readSize,
+      );
+    } else if (nearbyRequest != null &&
+        receiver.nearbyRequest == nearbyRequest) {
+      receiver.cancelConnection();
     }
   }
 
-  Future<void> _requestPairing(PairInvite invite) async {
-    if (receiver.pairing) return;
-    final pin = invite.host.pin;
-    _pairComputer = receiver.known[pin]?.name ?? receiver.discovered(pin)?.name;
-    await receiver.pair(invite);
-  }
-
-  Future<void> _scan() async {
-    final result = await Navigator.of(context).push<ScanResult>(
-      MaterialPageRoute(builder: (_) => const PairingScanner()),
-    );
-    if (!mounted || result == null) return;
-    final invite = result.invite;
-    if (invite == null) {
-      await _pairManually();
-    } else {
-      await _requestPairing(invite);
-    }
-  }
-
-  Future<void> _editNickname(PairedHost computer) => showDialog<void>(
-    context: context,
-    barrierDismissible: false,
-    builder: (_) => _NicknameDialog(
-      computer: computer,
-      onSave: (value) => receiver.setNickname(computer.host.pin, value),
-    ),
-  );
-
-  Future<void> _updateUsbAddress() async {
-    await showAdaptiveForm<void>(context, (_) => _UsbAddressDialog(receiver));
-  }
+  Future<void> _updateUsbAddress() =>
+      showAdaptiveForm<void>(context, (_) => _UsbAddressDialog(receiver));
 
   void _disconnect() {
     if (receiver.state == ReceiverState.connected ||
@@ -98,77 +79,59 @@ class _ReceiverPageState extends State<ReceiverPage> {
       if (_sessionEnded) {
         return SetupPage(
           title: 'Session ended',
-          sections: const [
-            StatusPanel(
-              title: 'Disconnected',
-              icon: Icons.check,
-              detail: 'Return to your devices to start another session.',
-            ),
-          ],
           actions: [
             CloudButton(
-              variant: CloudButtonVariant.secondary,
               onPressed: () => setState(() => _sessionEnded = false),
-              child: const Text('Back to devices'),
+              child: const Text('Back to connections'),
             ),
           ],
+          sections: const [StatusText('Disconnected', icon: Icons.check)],
         );
       }
-      if (receiver.pairing && !_manualOpen) {
+      if (receiver.connectionStep case final step?) {
         return PopScope(
           canPop: false,
           onPopInvokedWithResult: (didPop, _) {
-            if (!didPop) receiver.cancelPairing();
+            if (!didPop) receiver.cancelConnection();
           },
           child: SetupPage(
-            title: 'Approve on your computer',
+            title: switch (step) {
+              ConnectionStep.waitingForQr => 'Waiting for a connection QR',
+              ConnectionStep.scanQr => 'Scan the host QR',
+              ConnectionStep.waitingForApproval => 'Approve on your computer',
+            },
             sections: [
-              PairingApprovalStatus(
-                computer: _pairComputer,
-                onCancel: receiver.cancelPairing,
+              StatusText(
+                switch (step) {
+                  ConnectionStep.waitingForQr =>
+                    'Choose Generate QR on ${receiver.pendingComputer}.',
+                  ConnectionStep.scanQr =>
+                    'The QR is ready on ${receiver.pendingComputer}.',
+                  ConnectionStep.waitingForApproval =>
+                    'Approve Extend on the computer.',
+                },
+                icon: step == ConnectionStep.scanQr
+                    ? Icons.qr_code
+                    : Icons.timelapse,
+              ),
+            ],
+            actions: [
+              if (step == ConnectionStep.scanQr)
+                CloudButton(onPressed: _scan, child: const Text('Scan QR')),
+              CloudButton(
+                onPressed: receiver.cancelConnection,
+                variant: CloudButtonVariant.secondary,
+                child: const Text('Cancel'),
               ),
             ],
           ),
         );
       }
 
-      final selected = receiver.selected;
-      final nearby = receiver.unpairedNearby;
-      final scan = CloudButton(
-        variant: selected == null
-            ? CloudButtonVariant.primary
-            : CloudButtonVariant.secondary,
-        onPressed: _scan,
-        icon: const Icon(Icons.qr_code_scanner),
-        child: const Text('Scan pairing code'),
-      );
-      final manual = CloudButton(
-        variant: CloudButtonVariant.secondary,
-        onPressed: _pairManually,
-        child: const Text('Enter code manually'),
-      );
       return ReceiverLayout(
         message: receiver.message == null
             ? null
             : StatusPanel(title: receiver.message!, icon: Icons.info_outline),
-        pairedDevices: receiver.known.isEmpty
-            ? null
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 8,
-                children: [
-                  const SectionHeading('Paired computers'),
-                  for (final host in receiver.known.values)
-                    DeviceRow(
-                      key: ValueKey(host.host.pin),
-                      name: host.displayName,
-                      icon: Icons.desktop_windows_outlined,
-                      detail: host.host.transport.label,
-                      selected: host.host.pin == selected?.host.pin,
-                      onTap: () => receiver.select(host),
-                    ),
-                ],
-              ),
         nearbyDevices: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           spacing: 8,
@@ -183,189 +146,32 @@ class _ReceiverPageState extends State<ReceiverPage> {
             ),
             if (receiver.searching)
               const StatusPanel(
-                title: 'Searching for devices',
+                title: 'Searching for computers',
                 icon: Icons.sync,
               )
-            else if (nearby.isEmpty)
-              StatusPanel(
-                title: receiver.known.isEmpty
-                    ? 'No devices found'
-                    : 'No new computers',
+            else if (receiver.nearby.isEmpty)
+              const StatusPanel(
+                title: 'No nearby computers',
                 icon: Icons.desktop_windows_outlined,
-                detail: receiver.known.isEmpty
-                    ? 'Use the same Wi-Fi network.'
-                    : null,
+                detail: 'Use the same Wi-Fi network or scan the host QR.',
               ),
-            for (final host in nearby)
+            for (final host in receiver.nearby)
               DeviceRow(
                 key: ValueKey(host.host.pin),
                 name: host.name,
                 icon: Icons.desktop_windows_outlined,
                 detail: host.host.address,
-                onTap: () => _pairManually(nearby: host),
+                onTap: () => receiver.requestNearby(host),
               ),
           ],
         ),
-        settings: selected == null
-            ? null
-            : _ConnectionSettings(
-                computer: selected,
-                receiver: receiver,
-                onEditNickname: () => _editNickname(selected),
-                onForget: () async {
-                  if (await confirmForget(context, selected.displayName) &&
-                      mounted) {
-                    await receiver.forget(selected);
-                  }
-                },
-              ),
-        pairingActions: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 8,
-          children: [scan, manual],
+        connectionActions: CloudButton(
+          onPressed: _scan,
+          icon: const Icon(Icons.qr_code_scanner),
+          child: const Text('Scan connection QR'),
         ),
       );
     },
-  );
-}
-
-class _ConnectionSettings extends StatelessWidget {
-  const _ConnectionSettings({
-    required this.computer,
-    required this.receiver,
-    required this.onEditNickname,
-    required this.onForget,
-  });
-
-  final PairedHost computer;
-  final ReceiverController receiver;
-  final VoidCallback onEditNickname;
-  final VoidCallback onForget;
-
-  @override
-  Widget build(BuildContext context) => CloudPanel(
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 16,
-      children: [
-        if (computer.alternate != null)
-          CloudSelect<LinkTransport>(
-            label: 'Connection',
-            value: computer.host.transport,
-            onChanged: receiver.selectTransport,
-            options: {
-              for (final transport in LinkTransport.values)
-                transport: transport.label,
-            },
-          ),
-        DisplayModePicker(
-          mode: receiver.mode,
-          canExtend: receiver.canExtend,
-          onChanged: receiver.selectMode,
-        ),
-        CloudButton(
-          onPressed: () => receiver.connect(
-            readDisplaySize: viewerDisplaySizeReader(context),
-          ),
-          child: const Text('Connect'),
-        ),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 8,
-          children: [
-            CloudButton(
-              variant: CloudButtonVariant.secondary,
-              onPressed: onEditNickname,
-              icon: const Icon(Icons.edit_outlined, size: 18),
-              child: const Text('Edit nickname'),
-            ),
-            CloudButton(
-              variant: CloudButtonVariant.secondary,
-              onPressed: onForget,
-              child: const Text('Forget computer'),
-            ),
-          ],
-        ),
-      ],
-    ),
-  );
-}
-
-class _NicknameDialog extends StatefulWidget {
-  const _NicknameDialog({required this.computer, required this.onSave});
-
-  final PairedHost computer;
-  final Future<void> Function(String) onSave;
-
-  @override
-  State<_NicknameDialog> createState() => _NicknameDialogState();
-}
-
-class _NicknameDialogState extends State<_NicknameDialog> {
-  late final _nickname = TextEditingController(text: widget.computer.nickname);
-  bool _saving = false;
-  String? _error;
-
-  @override
-  void dispose() {
-    _nickname.dispose();
-    super.dispose();
-  }
-
-  Future<void> _save() async {
-    if (_saving) return;
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
-    try {
-      await widget.onSave(_nickname.text);
-      if (mounted) Navigator.pop(context);
-    } on LinkException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _error = error.message;
-        _saving = false;
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: !_saving,
-    child: AlertDialog(
-      scrollable: true,
-      title: const Text('Edit nickname'),
-      content: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: 12,
-        children: [
-          Text('Leave blank to use ${widget.computer.name}.'),
-          TextField(
-            controller: _nickname,
-            enabled: !_saving,
-            autofocus: true,
-            maxLength: PairedHost.maxNicknameLength,
-            textInputAction: TextInputAction.done,
-            decoration: InputDecoration(
-              labelText: 'Nickname',
-              errorText: _error,
-            ),
-            onSubmitted: (_) => _save(),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: _saving ? null : () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: _saving ? null : _save,
-          child: Text(_saving ? 'Saving…' : 'Save'),
-        ),
-      ],
-    ),
   );
 }
 
@@ -380,7 +186,7 @@ class _UsbAddressDialog extends StatefulWidget {
 
 class _UsbAddressDialogState extends State<_UsbAddressDialog> {
   late final TextEditingController _address = TextEditingController(
-    text: widget.receiver.selected?.host.address,
+    text: widget.receiver.activeHost?.address,
   );
   bool _saving = false;
   String? _error;
@@ -393,8 +199,8 @@ class _UsbAddressDialogState extends State<_UsbAddressDialog> {
 
   Future<void> _apply() async {
     if (_saving) return;
-    if (computerAddressError(_address.text) case final error?) {
-      setState(() => _error = error);
+    if (!HostAddress.isSupportedAddress(_address.text.trim())) {
+      setState(() => _error = 'Enter the IPv4 address shown on the computer.');
       return;
     }
     setState(() {

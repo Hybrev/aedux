@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'link_protocol.dart';
 
-const _probe = 'aedux-discover/1';
+const _probe = 'aedux-discover/2';
 
 class DiscoveredHost {
   const DiscoveredHost(this.host, this.name);

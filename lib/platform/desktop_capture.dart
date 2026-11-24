@@ -15,26 +15,10 @@ const _channel = MethodChannel('aedux/display');
 enum StreamResolution {
   p1080(1080),
   p720(720),
-  p540(540),
   native(0);
-
-  static const mirrorPresets = [p1080, p720, p540];
-  static const extendPresets = [p1080, p720, native];
 
   const StreamResolution(this.lines);
   final int lines;
-
-  static StreamResolution fromStored(Object? value) => switch (value) {
-    720 => p720,
-    540 => p540,
-    _ => p1080,
-  };
-}
-
-class DesktopScreen {
-  const DesktopScreen(this.id, this.name);
-  final String id;
-  final String name;
 }
 
 class DesktopCapture {
@@ -64,30 +48,9 @@ class DesktopCapture {
     }
   }
 
-  Future<List<DesktopScreen>> screens() async {
-    try {
-      final entries =
-          await _channel.invokeListMethod<Map<Object?, Object?>>('screens') ??
-          [];
-      return [
-        for (final screen in entries)
-          DesktopScreen(screen['id'] as String, screen['name'] as String),
-      ];
-    } on MissingPluginException {
-      throw _displayBridgeUnavailable;
-    } on PlatformException catch (failure) {
-      throw LinkException(
-        failure.message ?? 'Could not read the desktop displays.',
-        503,
-      );
-    }
-  }
-
-  Future<CapturedDesktop> start(
-    DisplayMode mode,
-    String? mirrorSource, {
-    StreamResolution resolution = StreamResolution.p1080,
-    DisplaySize? extendSize,
+  Future<CapturedDesktop> start({
+    required DisplaySize extendSize,
+    StreamResolution resolution = StreamResolution.native,
     List<int> refreshRates = const [60],
   }) async {
     if (!await requestScreenAccess()) {
@@ -97,68 +60,31 @@ class DesktopCapture {
       );
     }
 
-    final extend = mode == DisplayMode.extend;
-    final requestedSize = extend ? extendSize : null;
-    if (extend && requestedSize == null) {
-      throw const LinkException(
-        'A client screen size is required for Extend.',
-        409,
-      );
-    }
     final captureResolution = resolution.lines;
     var created = false;
     try {
-      final String sourceId;
-      if (extend) {
-        final nativeId = await _channel.invokeMethod<String>('create', {
-          ...requestedSize!.toJson(),
-          if (Platform.isMacOS) ...{
-            'refreshRates': captureFrameRate == 30 ? const [60] : refreshRates,
-          },
-        });
-        created = nativeId != null;
-        if (nativeId == null) {
-          throw const LinkException(
-            'No virtual display was created. Try Mirror.',
-            409,
-          );
-        }
-        sourceId = await _waitForVirtualDisplay(nativeId);
-      } else {
-        final available = await screens();
-        if (available.isEmpty) {
-          throw const LinkException('No desktop display is available.', 409);
-        }
-        sourceId = mirrorSource ?? available.first.id;
-        if (!available.any((screen) => screen.id == sourceId)) {
-          throw const LinkException(
-            'The selected monitor was disconnected.',
-            409,
-          );
-        }
+      final nativeId = await _channel.invokeMethod<String>('create', {
+        ...extendSize.toJson(),
+        if (Platform.isMacOS)
+          'refreshRates': captureFrameRate == 30 ? const [60] : refreshRates,
+      });
+      created = nativeId != null;
+      if (nativeId == null) {
+        throw const LinkException('Could not create the virtual monitor.', 409);
       }
+      final sourceId = await _waitForVirtualDisplay(nativeId);
 
-      final remove = extend ? _remove : null;
       if (Platform.isWindows) {
         await _channel.invokeMethod<void>('startCapture', {
           'display': sourceId,
-          'extend': extend,
-          'resolution': captureResolution,
           'diagnostics': videoDiagnosticsEnabled,
           'frameRate': captureFrameRate,
         });
-        return _WindowsDesktop(remove);
+        return _WindowsDesktop(_remove);
       }
 
-      if (await _channel.invokeMethod<bool>('screenAvailable', sourceId) !=
-          true) {
-        throw const LinkException(
-          'The selected display is not ready to share.',
-          409,
-        );
-      }
       var frameRate = captureFrameRate;
-      if (extend && frameRate != 30 && refreshRates.any((rate) => rate > 60)) {
+      if (frameRate != 30 && refreshRates.any((rate) => rate > 60)) {
         final applied = await _channel.invokeMethod<int>(
           'displayRefreshRate',
           sourceId,
@@ -166,11 +92,10 @@ class DesktopCapture {
         if (refreshRates.contains(applied)) frameRate = applied!;
       }
       final stream = await createLocalMediaStream('aedux-desktop');
-      final desktop = _MacDesktop(stream, remove, frameRate);
+      final desktop = _MacDesktop(stream, _remove, frameRate);
       try {
         await _channel.invokeMethod<void>('startCapture', {
           'display': sourceId,
-          'extend': extend,
           'stream': stream.id,
           'resolution': captureResolution,
           'diagnostics': videoDiagnosticsEnabled,
@@ -190,7 +115,7 @@ class DesktopCapture {
         await stream.getMediaTracks();
         if (stream.getVideoTracks().length != 1) {
           throw const LinkException(
-            'Could not capture the selected display.',
+            'Could not capture the virtual monitor.',
             409,
           );
         }
@@ -210,7 +135,7 @@ class DesktopCapture {
     } on PlatformException catch (failure) {
       if (created) await _remove();
       throw LinkException(
-        failure.message ?? 'Could not capture the selected display.',
+        failure.message ?? 'Could not capture the virtual monitor.',
         failure.code == 'screen_access_denied' ? 403 : 409,
       );
     } catch (_) {
@@ -224,13 +149,12 @@ class DesktopCapture {
       if (Platform.isWindows) {
         final source = await _channel.invokeMethod<String>('virtualScreen');
         if (source != null) return source;
-      } else {
-        final available = await screens();
-        if (available.any((source) => source.id == nativeId) &&
-            await _channel.invokeMethod<bool>('screenAvailable', nativeId) ==
-                true) {
-          return nativeId;
-        }
+      } else if (await _channel.invokeMethod<bool>(
+            'screenAvailable',
+            nativeId,
+          ) ==
+          true) {
+        return nativeId;
       }
       await Future<void>.delayed(const Duration(milliseconds: 250));
     }
@@ -271,8 +195,7 @@ class _WindowsDesktop implements CapturedDesktop {
   @override
   ValueListenable<CaptureDimensions?>? get dimensions => null;
 
-  final Future<void> Function()? removeDisplay;
-  bool _closed = false;
+  final Future<void> Function() removeDisplay;
 
   @override
   Future<HostPeer> connect(String offer, {RelayCredentials? relay}) async {
@@ -330,31 +253,15 @@ class _WindowsDesktop implements CapturedDesktop {
 
   @override
   Future<void> setResolution(StreamResolution resolution) async {
-    if (_closed) throw StateError('Capture closed');
-    final id = await _channel.invokeMethod<int>(
-      'beginResolutionUpdate',
-      resolution.lines,
-    );
-    if (id == null) throw StateError('Resolution update unavailable');
-    while (!_closed) {
-      final applied = await _channel.invokeMethod<bool>(
-        'pollResolutionUpdate',
-        id,
-      );
-      if (applied == true && !_closed) return;
-      if (applied == false) break;
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
-    throw StateError('Resolution update failed');
+    throw UnsupportedError('Live Extend quality requires macOS.');
   }
 
   @override
   Future<void> close() async {
-    _closed = true;
     try {
       await _channel.invokeMethod<void>('stopCapture');
     } finally {
-      await removeDisplay?.call();
+      await removeDisplay();
     }
   }
 }
@@ -398,7 +305,7 @@ class _MacDesktop implements CapturedDesktop {
   @override
   final int frameRate;
   final MediaStream stream;
-  final Future<void> Function()? removeDisplay;
+  final Future<void> Function() removeDisplay;
 
   @override
   Future<HostPeer> connect(String offer, {RelayCredentials? relay}) async {
@@ -431,7 +338,6 @@ class _MacDesktop implements CapturedDesktop {
     String senderId, {
     required bool wifi,
   }) async {
-    if (!wifi && removeDisplay == null) return null;
     // addTrack returns pre-negotiation parameters. Read the negotiated encoding.
     Future<RTCRtpSender> negotiatedSender() async =>
         (await peer.getSenders()).firstWhere((s) => s.senderId == senderId);
@@ -439,22 +345,18 @@ class _MacDesktop implements CapturedDesktop {
     final parameters = sender.parameters;
     final encoding = parameters.encodings?.singleOrNull;
     if (encoding == null) return null;
-    if (removeDisplay != null) encoding.maxFramerate = frameRate;
+    encoding.maxFramerate = frameRate;
     parameters.degradationPreference =
         RTCDegradationPreference.MAINTAIN_RESOLUTION;
     await sender.setParameters(parameters);
-    if (removeDisplay != null) {
-      final readback = (await negotiatedSender())
-          .parameters
-          .encodings
-          ?.singleOrNull
-          ?.maxFramerate;
-      if (videoDiagnosticsEnabled ||
-          (readback != null && readback != frameRate)) {
-        debugPrint(
-          'Aedux sender requested_fps=$frameRate applied_fps=$readback',
-        );
-      }
+    final readback = (await negotiatedSender())
+        .parameters
+        .encodings
+        ?.singleOrNull
+        ?.maxFramerate;
+    if (videoDiagnosticsEnabled ||
+        (readback != null && readback != frameRate)) {
+      debugPrint('Aedux sender requested_fps=$frameRate applied_fps=$readback');
     }
     if (!wifi) return null;
     return WifiSenderQueue(
@@ -506,7 +408,7 @@ class _MacDesktop implements CapturedDesktop {
       try {
         await stream.dispose();
       } finally {
-        await removeDisplay?.call();
+        await removeDisplay();
       }
     }
   }

@@ -6,7 +6,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'display_size.dart';
 import 'local_link.dart';
-import 'paired_host.dart';
+import 'receiver_connection.dart';
 import 'peer.dart';
 import 'receiver_performance.dart';
 import 'refresh_rate.dart';
@@ -51,9 +51,7 @@ Future<RTCPeerConnection> _createReceiverPeer({RelayCredentials? relay}) async {
 enum ReceiverState { idle, connecting, connected, reconnecting, failed }
 
 class ReceiverSession extends ChangeNotifier {
-  ReceiverSession(
-    this._selected,
-    this._mode, {
+  ReceiverSession({
     this._clientFor = LocalClient.new,
     this._createPeer = _createReceiverPeer,
   });
@@ -61,15 +59,12 @@ class ReceiverSession extends ChangeNotifier {
   final LocalClient Function(HostAddress) _clientFor;
   final Future<RTCPeerConnection> Function({RelayCredentials? relay})
   _createPeer;
-
-  final PairedHost? Function() _selected;
-  final DisplayMode Function() _mode;
   ReceiverState state = ReceiverState.idle;
   MediaStream? media;
   String? message;
-  PairedHost? get selected => _selected();
-  DisplayMode get mode => _mode();
-  int get generation => _generation;
+  String? computerName;
+  LinkTransport transport = LinkTransport.lan;
+  HostAddress? get endpoint => _sessionHost?.host;
 
   RTCPeerConnection? _peer;
   VideoDiagnostics? _videoDiagnostics;
@@ -82,7 +77,7 @@ class ReceiverSession extends ChangeNotifier {
   Timer? _heartbeat;
   Timer? _videoWatchdog;
   String? _session;
-  PairedHost? _sessionHost;
+  ApprovedConnection? _sessionHost;
   ({DisplaySize size, DisplaySize? Function() read})? _pendingExtendDisplay;
   Completer<void>? _usbVideoReady;
   int _generation = 0;
@@ -91,28 +86,32 @@ class ReceiverSession extends ChangeNotifier {
   bool _closed = false;
 
   bool get viewing => state != ReceiverState.idle;
-  LinkTransport get transport => selected?.host.transport ?? LinkTransport.lan;
 
   void _notify() {
     if (!_closed) notifyListeners();
   }
 
-  Future<void> connect({DisplaySize? Function()? readDisplaySize}) async {
-    final host = selected;
-    if (host == null || state == ReceiverState.connecting || _closed) {
+  Future<void> connect(
+    ApprovedConnection host,
+    String id, {
+    required DisplaySize? Function() readDisplaySize,
+  }) async {
+    if (_closed ||
+        (state != ReceiverState.idle && state != ReceiverState.failed)) {
       return;
     }
     final generation = _generation + 1;
+    computerName = host.name;
+    transport = host.host.transport;
+    final cleanup = _endConnection(ReceiverState.connecting);
+    _session = id;
+    _sessionHost = host;
     try {
-      await _endConnection(ReceiverState.connecting);
+      await cleanup;
     } catch (_) {
       // The host will release a session that could not be closed remotely.
     }
-    if (_closed || selected != host || generation != _generation) {
-      return;
-    }
-    final id = _session = randomToken();
-    _sessionHost = host;
+    if (_closed || generation != _generation) return;
     try {
       await _negotiate(
         host,
@@ -134,7 +133,7 @@ class ReceiverSession extends ChangeNotifier {
   }
 
   Future<void> _negotiate(
-    PairedHost host,
+    ApprovedConnection host,
     String id,
     int generation, {
     required bool resume,
@@ -169,9 +168,7 @@ class ReceiverSession extends ChangeNotifier {
         }
       }
       final next = candidate = await _createPeer(relay: relay);
-      final refreshRates = mode == DisplayMode.extend && !resume
-          ? await _readClientRefreshRates()
-          : null;
+      final refreshRates = !resume ? await _readClientRefreshRates() : null;
       final offer = await localDescription(next, await next.createOffer());
       if (relay != null) requireUsbCandidates(offer, host.host.address);
       if (generation != _generation) return;
@@ -183,7 +180,7 @@ class ReceiverSession extends ChangeNotifier {
       }
       final response = await client.post('/session/start', {
         'session': id,
-        'mode': mode.name,
+        'mode': 'extend',
         'resume': resume,
         'offer': offer,
         if (displaySize != null)
@@ -238,13 +235,11 @@ class ReceiverSession extends ChangeNotifier {
       await next.setRemoteDescription(RTCSessionDescription(answer, 'answer'));
       if (_peer == next && generation == _generation) {
         final rate = response['frameRate'];
-        if (mode == DisplayMode.extend) {
-          unawaited(
-            _setViewerRate(
-              rate is int && const [30, 60, 90, 120].contains(rate) ? rate : 60,
-            ),
-          );
-        }
+        unawaited(
+          _setViewerRate(
+            rate is int && const [30, 60, 90, 120].contains(rate) ? rate : 60,
+          ),
+        );
         _videoWatchdog?.cancel();
         _videoDiagnostics = VideoDiagnostics(
           next.getStats,
@@ -312,12 +307,35 @@ class ReceiverSession extends ChangeNotifier {
     _notify();
   }
 
-  void updateUsbEndpoint(PairedHost host) {
+  Future<void> updateUsbAddress(String address) async {
     final current = _sessionHost;
-    if (current?.host.pin == host.host.pin &&
-        host.host.transport == LinkTransport.usb &&
+    final id = _session;
+    if (current == null ||
+        id == null ||
+        transport != LinkTransport.usb ||
+        state != ReceiverState.reconnecting) {
+      return;
+    }
+    final endpoint = HostAddress(
+      address.trim(),
+      current.host.pin,
+      transport: transport,
+    );
+    final client = _clientFor(endpoint);
+    try {
+      await client.post(
+        '/session/keepalive',
+        {'session': id},
+        token: current.token,
+        timeout: const Duration(seconds: 3),
+      );
+    } finally {
+      client.close();
+    }
+    if (identical(_sessionHost, current) &&
         state == ReceiverState.reconnecting) {
-      _sessionHost = host;
+      _sessionHost = ApprovedConnection(endpoint, current.name, current.token);
+      _notify();
     }
   }
 
@@ -393,7 +411,7 @@ class ReceiverSession extends ChangeNotifier {
     if (state == ReceiverState.reconnecting || state == ReceiverState.failed) {
       return;
     }
-    final host = selected;
+    final host = _sessionHost;
     final id = _session;
     if (host == null || id == null) return;
     final generation = ++_generation;
@@ -409,7 +427,7 @@ class ReceiverSession extends ChangeNotifier {
     );
     while (generation == _generation && DateTime.now().isBefore(deadline)) {
       try {
-        final endpoint = selected;
+        final endpoint = _sessionHost;
         if (endpoint == null ||
             endpoint.host.pin != host.host.pin ||
             endpoint.host.transport != host.host.transport) {
@@ -470,7 +488,7 @@ class ReceiverSession extends ChangeNotifier {
     );
   }
 
-  Future<void> _closeRemote(PairedHost host, String id) async {
+  Future<void> _closeRemote(ApprovedConnection host, String id) async {
     final client = _clientFor(host.host);
     try {
       await client.post('/session/end', {'session': id}, token: host.token);
@@ -499,6 +517,7 @@ class ReceiverSession extends ChangeNotifier {
     _peer = null;
     media = null;
     state = nextState;
+    if (nextState == ReceiverState.idle) computerName = null;
     message = reason;
     final previousCleanup = _cleanup;
     final cleaning = previousCleanup.catchError((Object _) {}).then((_) async {

@@ -21,23 +21,21 @@ class TestCapture extends DesktopCapture {
   List<int> offeredRates = const [];
   int starts = 0;
   StreamResolution? startResolution;
-  final extendSizes = <DisplaySize?>[];
+  final extendSizes = <DisplaySize>[];
   LinkException? sizedStartFailure;
 
   @override
-  Future<CapturedDesktop> start(
-    DisplayMode mode,
-    String? mirrorSource, {
-    StreamResolution resolution = StreamResolution.p1080,
-    DisplaySize? extendSize,
+  Future<CapturedDesktop> start({
+    StreamResolution resolution = StreamResolution.native,
+    required DisplaySize extendSize,
     List<int> refreshRates = const [60],
   }) async {
     starts++;
     offeredRates = refreshRates;
     startResolution = resolution;
-    if (mode == DisplayMode.extend) extendSizes.add(extendSize);
+    extendSizes.add(extendSize);
     final failure = sizedStartFailure;
-    if (mode == DisplayMode.extend && failure != null) throw failure;
+    if (failure != null) throw failure;
     return desktop;
   }
 
@@ -89,7 +87,7 @@ class ResolutionTestStore extends LocalStore {
 
   @override
   Future<void> write(String name, Json data) async {
-    if (rejectSave && name == 'host-settings') {
+    if (rejectSave && name == 'extend-video') {
       throw FileSystemException('Could not save host settings.');
     }
     await super.write(name, data);
@@ -131,6 +129,38 @@ class TestUsbTether extends UsbTether {
   }
 }
 
+TypeMatcher<LinkException> _status(int code) =>
+    isA<LinkException>().having((failure) => failure.status, 'status', code);
+
+Json _request(
+  String id,
+  ConnectionInvite invite, {
+  String name = 'Test phone',
+}) => {
+  'session': id,
+  'name': name,
+  'invite': invite.secret,
+  'operation': 'extend',
+};
+
+Future<String> _approve(
+  HostService host,
+  LocalClient client,
+  String id, {
+  String name = 'Test phone',
+}) async {
+  final transport = client.host.transport;
+  await host.showConnectionQr(transport);
+  final invite = host.invite(
+    transport == LinkTransport.usb ? host.usb.address : client.host.address,
+    transport,
+  )!;
+  await client.post('/connection/request', _request(id, invite, name: name));
+  await host.decideConnection(host.connectionPrompt!, true);
+  final result = await client.post('/connection/status', {'session': id});
+  return field(result, 'token');
+}
+
 void main() {
   test('Extend fits small, large, and extreme viewports to monitor limits', () {
     for (final (width, height, fitted) in [
@@ -160,10 +190,10 @@ void main() {
     expect(refreshTiers([120], enabled: false), [60]);
   });
 
-  for (final revoke in [false, true]) {
+  for (final reconnecting in [false, true]) {
     test(
-      revoke
-          ? 'Revocation during reconnect closes the active display and late peer'
+      reconnecting
+          ? 'Host disconnect during reconnect closes the active display and late peer'
           : 'Disconnect cancels a first offer whose native answer arrives late',
       () async {
         final directory = await Directory.systemTemp.createTemp(
@@ -172,12 +202,6 @@ void main() {
         final store = LocalStore(directory);
         addTearDown(() => directory.delete(recursive: true));
         final identity = await HostIdentity.load(store);
-        const token = 'paired-test-token';
-        final owner = tokenDigest(token);
-        await store.write('devices', {
-          owner: 'Phone',
-          tokenDigest('other-phone-token'): 'Other phone',
-        });
         final capture = TestCapture();
         final host = HostService(store, identity, capture, 'Host');
         await host.start(loopbackOnly: true);
@@ -187,23 +211,25 @@ void main() {
           port: host.localPort,
         );
         addTearDown(client.close);
+        final id = randomToken();
+        final token = await _approve(host, client, id);
         Future<Json> start({bool resume = false}) =>
             client.post('/session/start', {
-              'session': 'screen-session',
+              'session': id,
               'mode': 'extend',
               'offer': 'test-offer',
               if (!resume) 'clientDisplay': {'width': 1080, 'height': 2400},
               'resume': resume,
             }, token: token);
 
-        if (revoke) await start();
+        if (reconnecting) await start();
         final negotiation = Completer<void>();
         final answer = Completer<void>();
         capture.desktop.negotiate = () {
           negotiation.complete();
           return answer.future;
         };
-        final starting = start(resume: revoke);
+        final starting = start(resume: reconnecting);
         final rejected = expectLater(
           starting,
           throwsA(
@@ -214,23 +240,14 @@ void main() {
           await negotiation.future;
           await expectLater(
             client.post('/session/end', {
-              'session': 'screen-session',
+              'session': id,
             }, token: 'other-phone-token'),
-            throwsA(
-              isA<LinkException>().having(
-                (error) => error.status,
-                'status',
-                410,
-              ),
-            ),
+            throwsA(_status(401)),
           );
-          if (revoke) {
-            await host.forget(owner);
-            expect((await store.read('devices')).containsKey(owner), isFalse);
+          if (reconnecting) {
+            await host.endSession();
           } else {
-            await client.post('/session/end', {
-              'session': 'screen-session',
-            }, token: token);
+            await client.post('/session/end', {'session': id}, token: token);
           }
         } finally {
           answer.complete();
@@ -240,7 +257,7 @@ void main() {
         expect(host.busy, isFalse);
         expect(capture.starts, 1);
         expect(capture.desktop.closedDisplays, 1);
-        expect(capture.desktop.closedPeers, revoke ? 2 : 1);
+        expect(capture.desktop.closedPeers, reconnecting ? 2 : 1);
       },
     );
   }
@@ -279,33 +296,32 @@ void main() {
       addTearDown(lan.close);
       addTearDown(wired.close);
 
-      await host.newCode(transport: LinkTransport.usb);
-      final invitation = host.invite(
-        usb.address,
-        transport: LinkTransport.usb,
-      )!;
+      await host.showConnectionQr(LinkTransport.usb);
+      final invitation = host.invite(usb.address, LinkTransport.usb)!;
       expect(
-        PairInvite.fromQr(invitation.qr).host.transport,
+        ConnectionInvite.fromQr(invitation.qr).host.transport,
         LinkTransport.usb,
       );
-      expect(
-        PairInvite.fromManual(
-          invitation.host.address,
-          invitation.manualCode,
-          transport: LinkTransport.usb,
-        ).host.transport,
-        LinkTransport.usb,
-      );
-      final pairing = {'code': invitation.code, 'name': 'Test phone'};
-      Matcher status(int code) =>
-          isA<LinkException>().having((e) => e.status, 'status', code);
-      await expectLater(lan.post('/pair/start', pairing), throwsA(status(403)));
-      final request = await wired.post('/pair/start', pairing);
-      await host.approve(true);
-      final token =
-          (await wired.post('/pair/status', request))['token'] as String;
-
       final id = randomToken();
+      final request = _request(id, invitation);
+      await expectLater(
+        lan.post('/connection/request', request),
+        throwsA(_status(403)),
+      );
+      await wired.post('/connection/request', request);
+      expect(host.connectionPrompt?.transport, LinkTransport.usb);
+      await expectLater(
+        wired.post('/session/prepare', {'session': id}, token: randomToken()),
+        throwsA(_status(401)),
+      );
+      expect(usb.generation, 0);
+      expect(capture.starts, 0);
+      await host.decideConnection(host.connectionPrompt!, true);
+      final token = field(
+        await wired.post('/connection/status', {'session': id}),
+        'token',
+      );
+
       const origin = 'v=0\r\n';
       String offer() =>
           '${origin}a=candidate:1 1 udp 9 ${usb.address} 50000 typ relay\r\n';
@@ -332,7 +348,7 @@ void main() {
           'mode': 'extend',
           'offer': offer(),
         }, token: token),
-        throwsA(status(409)),
+        throwsA(_status(409)),
       );
       await start();
       expect(host.activeTransport, LinkTransport.usb);
@@ -345,16 +361,16 @@ void main() {
           'mode': 'extend',
           'offer': 'sdp',
         }, token: token),
-        throwsA(status(409)),
+        throwsA(_status(401)),
       );
       await expectLater(
         wired.post('/session/prepare', {
           'session': id,
           'resume': true,
         }, token: token),
-        throwsA(status(503)),
+        throwsA(_status(503)),
       );
-      expect(host.activeMode, DisplayMode.extend);
+      expect(host.connectedDevice, 'Test phone');
       usb.address = '192.168.43.30';
       await start(resume: true);
       expect(capture.starts, 1);
@@ -362,97 +378,52 @@ void main() {
       await wired.post('/session/end', {'session': id}, token: token);
       expect(capture.desktop.closedDisplays, 1);
       expect(usb.released, 1);
+
+      final canceledId = randomToken();
+      final canceledToken = await _approve(host, wired, canceledId);
+      await wired.post('/session/prepare', {
+        'session': canceledId,
+      }, token: canceledToken);
+      await wired.post('/connection/cancel', {'session': canceledId});
+      expect(usb.released, 2);
+      expect(host.connectionPending, isFalse);
+      await expectLater(
+        wired.post('/session/prepare', {
+          'session': canceledId,
+        }, token: canceledToken),
+        throwsA(_status(401)),
+      );
     },
   );
 
-  test('Host applies and remembers resolution across sessions', () async {
-    final directory = await Directory.systemTemp.createTemp(
-      'aedux-resolution-',
-    );
-    final store = ResolutionTestStore(directory);
-    addTearDown(() => directory.delete(recursive: true));
-    final token = randomToken();
-    await store.write('devices', {tokenDigest(token): 'Test phone'});
-    final identity = await HostIdentity.load(store);
-    final capture = TestCapture();
-    final host = HostService(store, identity, capture, 'Test computer');
-    addTearDown(() async {
-      await host.shutdown();
-      host.dispose();
-    });
-
-    await File('${directory.path}/host-settings.json')
-        .writeAsString('{invalid');
-    await host.start(loopbackOnly: true);
-    expect(host.listening, isTrue);
-    expect(host.resolution, StreamResolution.p1080);
-    await host.selectResolution(StreamResolution.p720);
-    expect(capture.desktop.resolutions, isEmpty);
-    final client = LocalClient(
-      HostAddress('127.0.0.1', identity.pin),
-      port: host.localPort!,
-    );
-    addTearDown(client.close);
-    final session = {
-      'session': randomToken(),
-      'mode': 'mirror',
-      'offer': 'sdp',
-    };
-    await client.post('/session/start', session, token: token);
-    expect(capture.startResolution, StreamResolution.p720);
-
-    capture.desktop.applyResolution = () async =>
-        throw StateError('apply failed');
-    await host.selectResolution(StreamResolution.p1080);
-    expect(host.resolution, StreamResolution.p720);
-    expect(host.resolutionError, isNotNull);
-    expect(await store.read('host-settings'), {'resolution': 720});
-
-    capture.desktop.applyResolution = null;
-    store.rejectSave = true;
-    await host.selectResolution(StreamResolution.p540);
-    expect(host.resolution, StreamResolution.p540);
-    expect(host.resolutionUnsaved, isTrue);
-    expect(await store.read('host-settings'), {'resolution': 720});
-    store.rejectSave = false;
-    await host.selectResolution(host.resolution);
-    expect(host.resolutionUnsaved, isFalse);
-    expect(host.resolutionError, isNull);
-    expect(await store.read('host-settings'), {'resolution': 540});
-    expect(capture.desktop.resolutions, [
-      StreamResolution.p1080,
-      StreamResolution.p540,
-    ]);
-
-    final applying = Completer<void>();
-    capture.desktop.applyResolution = () => applying.future;
-    final update = host.selectResolution(StreamResolution.p720);
-    expect(host.updatingResolution, isTrue);
-    await host.selectResolution(StreamResolution.p1080);
-    expect(capture.desktop.resolutions.last, StreamResolution.p720);
-    await client.post('/session/start', {
-      ...session,
-      'resume': true,
-    }, token: token);
-    expect(capture.starts, 1);
-    expect(host.resolution, StreamResolution.p540);
-
-    await host.endSession();
-    applying.complete();
-    await update;
-    expect(host.activeMode, isNull);
-    expect(host.updatingResolution, isFalse);
-    expect(host.resolution, StreamResolution.p540);
-    expect(await store.read('host-settings'), {'resolution': 540});
-
-    final restarted = HostService(store, identity, TestCapture(), 'Restarted');
-    addTearDown(() async {
-      await restarted.shutdown();
-      restarted.dispose();
-    });
-    await restarted.start(loopbackOnly: true);
-    expect(restarted.resolution, StreamResolution.p540);
-  });
+  test(
+    'Host retries saving Extend quality and ignores retired settings',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'aedux-quality-save-',
+      );
+      final store = ResolutionTestStore(directory);
+      addTearDown(() => directory.delete(recursive: true));
+      final identity = await HostIdentity.load(store);
+      final capture = TestCapture(supportsExtendQuality: true);
+      final host = HostService(store, identity, capture, 'Test computer');
+      addTearDown(host.shutdown);
+      await File('${directory.path}/host-settings.json')
+          .writeAsString('{invalid');
+      await host.start(loopbackOnly: true);
+      expect(host.extendQuality, StreamResolution.p1080);
+      store.rejectSave = true;
+      await host.selectExtendQuality(StreamResolution.native);
+      expect(host.extendQuality, StreamResolution.native);
+      expect(host.extendQualityUnsaved, isTrue);
+      expect(host.savedExtendQuality, StreamResolution.p1080);
+      store.rejectSave = false;
+      await host.selectExtendQuality(StreamResolution.native);
+      expect(host.extendQualityUnsaved, isFalse);
+      expect(await store.read('extend-video'), {'resolution': 0});
+      expect(capture.desktop.resolutions, isEmpty);
+    },
+  );
 
   for (final transport in LinkTransport.values) {
     test('Extend sizes each receiver independently over ${transport.name}', () async {
@@ -461,15 +432,9 @@ void main() {
       );
       final store = LocalStore(directory);
       addTearDown(() => directory.delete(recursive: true));
-      const phoneToken = 'regular-phone';
-      const foldableToken = 'foldable-phone';
       const staleSize = {
         'customSize': {'width': 1920, 'height': 1080},
       };
-      await store.write('devices', {
-        tokenDigest(phoneToken): 'Regular phone',
-        tokenDigest(foldableToken): 'Foldable',
-      });
       await store.write('extend-display', staleSize);
       final identity = await HostIdentity.load(store);
       final capture = TestCapture();
@@ -517,18 +482,24 @@ void main() {
         }, token: token);
       }
 
-      TypeMatcher<LinkException> status(int code) => isA<LinkException>()
-          .having((failure) => failure.status, 'status', code);
-
       const phone = {'width': 1179, 'height': 2556};
       const foldable = {'width': 2160, 'height': 1856};
       final firstId = randomToken();
+      final phoneToken = await _approve(
+        host,
+        client,
+        firstId,
+        name: 'Regular phone',
+      );
       final first = await start(phoneToken, firstId, phone);
       expect(first['appliedDisplay'], phone);
       expect(host.activeExtendDisplay?.video.toString(), '1178 × 2556');
       await expectLater(
-        start(foldableToken, randomToken(), foldable),
-        throwsA(status(409)),
+        client.post('/connection/qr', {
+          'session': randomToken(),
+          'name': 'Foldable',
+        }),
+        throwsA(_status(409)),
       );
       final resumed = await start(phoneToken, firstId, foldable, resume: true);
       expect(resumed['appliedDisplay'], phone);
@@ -546,8 +517,11 @@ void main() {
       try {
         await closing.future;
         await expectLater(
-          start(foldableToken, randomToken(), foldable),
-          throwsA(status(409)),
+          client.post('/connection/qr', {
+            'session': randomToken(),
+            'name': 'Foldable',
+          }),
+          throwsA(_status(409)),
         );
       } finally {
         capture.desktop.finishClose = null;
@@ -555,17 +529,15 @@ void main() {
         await ended;
       }
 
-      for (final (token, dimensions) in [
-        (foldableToken, foldable),
-        (phoneToken, phone),
-      ]) {
+      for (final dimensions in [foldable, phone]) {
         final id = randomToken();
+        final token = await _approve(host, client, id);
         final response = await start(token, id, dimensions);
         expect(response['appliedDisplay'], dimensions);
         expect(host.activeExtendDisplay?.monitor.toJson(), dimensions);
         await client.post('/session/end', {'session': id}, token: token);
       }
-      expect(capture.extendSizes.map((size) => size?.toJson()), [
+      expect(capture.extendSizes.map((size) => size.toJson()), [
         phone,
         foldable,
         phone,
@@ -578,9 +550,12 @@ void main() {
         {'width': 0, 'height': 1080},
       ]) {
         final id = randomToken();
-        await expectLater(start(phoneToken, id, report), throwsA(status(409)));
+        final token = await _approve(host, client, id);
+        await expectLater(start(token, id, report), throwsA(_status(409)));
         if (wired) {
-          await client.post('/session/end', {'session': id}, token: phoneToken);
+          await client.post('/session/end', {'session': id}, token: token);
+        } else {
+          await client.post('/connection/cancel', {'session': id});
         }
       }
       expect(capture.starts, 3);
@@ -588,6 +563,7 @@ void main() {
       const oversized = {'width': 5120, 'height': 2880};
       const fitted = {'width': 3965, 'height': 2230};
       final oversizedId = randomToken();
+      final foldableToken = await _approve(host, client, oversizedId);
       final oversizedReply = await start(foldableToken, oversizedId, oversized);
       expect(oversizedReply['appliedDisplay'], fitted);
       await client.post('/session/end', {
@@ -598,10 +574,12 @@ void main() {
         'Update the display driver.',
         409,
       );
+      final failedId = randomToken();
+      final failedToken = await _approve(host, client, failedId);
       await expectLater(
-        start(phoneToken, randomToken(), phone),
+        start(failedToken, failedId, phone),
         throwsA(
-          status(409).having(
+          _status(409).having(
             (failure) => failure.message,
             'message',
             'Update the display driver.',
@@ -612,13 +590,16 @@ void main() {
       expect(host.activeExtendDisplay, isNull);
       expect(host.busy, isFalse);
 
+      await client.post('/connection/cancel', {'session': failedId});
       capture.sizedStartFailure = null;
       final wrongMode = DisplaySize.parse(foldable)!;
       capture.desktop.dimensions.value = (monitor: wrongMode, video: wrongMode);
+      final mismatchedId = randomToken();
+      final mismatchedToken = await _approve(host, client, mismatchedId);
       await expectLater(
-        start(phoneToken, randomToken(), phone),
+        start(mismatchedToken, mismatchedId, phone),
         throwsA(
-          status(409).having(
+          _status(409).having(
             (failure) => failure.message,
             'message',
             contains('1179 × 2556'),
@@ -639,8 +620,6 @@ void main() {
       );
       final store = LocalStore(directory);
       addTearDown(() => directory.delete(recursive: true));
-      final token = randomToken();
-      await store.write('devices', {tokenDigest(token): 'Test phone'});
       final identity = await HostIdentity.load(store);
       final capture = TestCapture(supportsExtendQuality: true);
       final host = HostService(store, identity, capture, 'Test computer');
@@ -654,8 +633,10 @@ void main() {
         port: host.localPort!,
       );
       addTearDown(client.close);
+      final id = randomToken();
+      final token = await _approve(host, client, id);
       final session = {
-        'session': randomToken(),
+        'session': id,
         'mode': 'extend',
         'offer': 'sdp',
         'clientDisplay': {
@@ -724,11 +705,13 @@ void main() {
       expect(notifications, afterEnd);
       host.removeListener(onResize);
 
+      final nextId = randomToken();
+      final nextToken = await _approve(host, client, nextId);
       await client.post('/session/start', {
         ...session,
-        'session': randomToken(),
+        'session': nextId,
         'clientDisplay': {'width': 1440, 'height': 3200},
-      }, token: token);
+      }, token: nextToken);
       expect(host.activeExtendDisplay!.monitor.toString(), '1440 × 3200');
       expect(host.activeExtendDisplay!.video.toString(), '576 × 1280');
       expect(capture.startResolution, StreamResolution.p720);
@@ -746,183 +729,246 @@ void main() {
       });
       await restarted.start(loopbackOnly: true);
       expect(restarted.extendQuality, StreamResolution.p720);
-      expect(restarted.resolution, StreamResolution.p1080);
     },
   );
 
-  test(
-    'QR and manual codes round-trip with their corresponding certificate pins',
-    () {
-      final host = HostAddress('192.168.1.2', 'a' * 64);
-      final original = PairInvite(host, '004095');
-      final qr = PairInvite.fromQr(original.qr);
-      final manual = PairInvite.fromManual(host.address, original.manualCode);
-      expect(qr.host.pin, host.pin);
-      expect(manual.host.pin, host.pin.substring(0, 16));
-      expect(qr.code, manual.code);
-      expect(manual.code, original.code);
-      expect(
-        () => PairInvite.fromQr('https://example.org/'),
-        throwsA(isA<LinkException>()),
-      );
-    },
-  );
+  test('Connection QR preserves the full pin and transport', () {
+    final address = HostAddress(
+      '192.0.2.1',
+      'a' * 64,
+      transport: LinkTransport.usb,
+    );
+    final original = ConnectionInvite(address, randomToken());
+    final qr = ConnectionInvite.fromQr(original.qr);
+    expect(qr.host.pin, address.pin);
+    expect(qr.host.transport, LinkTransport.usb);
+    expect(qr.secret, original.secret);
+    expect(
+      () => ConnectionInvite.fromQr(
+        original.qr.replaceFirst('/connect', '/pair'),
+      ),
+      throwsA(isA<LinkException>()),
+    );
+    expect(
+      () => ConnectionInvite.fromQr('aedux://192.0.2.1/connect?invite=%FF'),
+      throwsA(isA<LinkException>()),
+    );
+  });
 
   test(
-    'Pinned TLS requires approval and a revoked phone loses access',
+    'Nearby QR approval is separate from starting one Extend session',
     () async {
-      final directory = await Directory.systemTemp.createTemp('aedux-test-');
+      final directory = await Directory.systemTemp.createTemp(
+        'aedux-connect-test-',
+      );
       final store = LocalStore(directory);
+      addTearDown(() => directory.delete(recursive: true));
+      final legacy = {tokenDigest('legacy-token'): 'Old phone'};
+      await store.write('devices', legacy);
       final identity = await HostIdentity.load(store);
       final capture = TestCapture();
+      final usb = TestUsbTether();
       final host = HostService(
         store,
         identity,
         capture,
-        'Test computer',
-        leaseDuration: const Duration(seconds: 2),
+        'Host',
+        usb: usb,
+        leaseDuration: const Duration(milliseconds: 500),
       );
-      addTearDown(() async {
-        await host.shutdown();
-        host.dispose();
-        await directory.delete(recursive: true);
-      });
-
+      addTearDown(host.shutdown);
       await host.start(loopbackOnly: true);
-      expect(host.listening, isTrue, reason: host.error);
-      // Build the invite directly because the test connects over loopback.
-      await host.newCode();
-      expect(host.code, isNotNull);
-      final invite = PairInvite(
-        HostAddress('127.0.0.1', identity.pin),
-        host.code!,
+      final endpoint = HostAddress('127.0.0.1', identity.pin);
+      final client = LocalClient(endpoint, port: host.localPort);
+      addTearDown(client.close);
+      final unverified = LocalClient(
+        HostAddress(endpoint.address, '0' * 64),
+        port: host.localPort,
       );
-      final attacker = LocalClient(
-        HostAddress('127.0.0.1', '0' * 64),
-        port: host.localPort!,
-      );
-      addTearDown(attacker.close);
+      addTearDown(unverified.close);
+
+      final id = randomToken();
+      final nearby = {'session': id, 'name': 'Phone'};
+      final details = {
+        'session': id,
+        'mode': 'extend',
+        'offer': 'offer',
+        'clientDisplay': {'width': 1080, 'height': 2400},
+      };
       await expectLater(
-        attacker.post('/pair/start', {
-          'name': 'Test phone',
-          'code': invite.code,
-        }),
+        unverified.post('/connection/qr', nearby),
         throwsA(
           isA<LinkException>().having(
-            (failure) => failure.message,
+            (e) => e.message,
             'message',
             contains('verify'),
           ),
         ),
       );
-
-      final manual = PairInvite.fromManual(
-        invite.host.address,
-        invite.manualCode,
-      );
-      final client = LocalClient(manual.host, port: host.localPort!);
-      addTearDown(client.close);
       await expectLater(
-        client.post('/capabilities', {}),
-        throwsA(
-          isA<LinkException>().having(
-            (failure) => failure.status,
-            'status',
-            401,
-          ),
-        ),
+        client.post('/pair/start', nearby),
+        throwsA(_status(404)),
       );
-      final request = await client.post('/pair/start', {
-        'name': 'Test phone',
-        'code': manual.code,
+      await expectLater(
+        client.post('/session/start', details, token: 'legacy-token'),
+        throwsA(_status(401)),
+      );
+      await client.post('/connection/qr', nearby);
+      final qrPrompt = host.connectionPrompt!;
+      expect(qrPrompt.generateQr, isTrue);
+      expect(qrPrompt.name, 'Phone');
+      expect(
+        (await client.post('/connection/status', nearby))['state'],
+        'waiting',
+      );
+      await expectLater(
+        client.post('/connection/qr', {...nearby, 'session': randomToken()}),
+        throwsA(_status(409)),
+      );
+      await host.decideConnection(qrPrompt, true);
+      final invitation = host.invite(endpoint.address, LinkTransport.lan)!;
+      expect(await client.post('/connection/status', nearby), {
+        'state': 'qrReady',
       });
-      final ticket = {'request': request['request']};
-      expect(host.pairing?.name, 'Test phone');
-      expect((await client.post('/pair/status', ticket))['approved'], isFalse);
       await expectLater(
-        client.post('/pair/start', {
-          'name': 'Other phone',
-          'code': manual.code,
-        }),
-        throwsA(
-          isA<LinkException>().having(
-            (failure) => failure.status,
-            'status',
-            403,
-          ),
-        ),
+        client.post('/connection/request', _request(randomToken(), invitation)),
+        throwsA(_status(409)),
       );
 
-      await host.approve(true);
-      final paired = await client.post('/pair/status', ticket);
-      final token = paired['token'] as String;
-      expect(paired['approved'], isTrue);
-      expect(client.verifiedPin, identity.pin);
+      await client.post(
+        '/connection/request',
+        _request(id, invitation, name: 'Changed name'),
+      );
+      expect(host.invite(endpoint.address, LinkTransport.lan), isNull);
+      final extendPrompt = host.connectionPrompt!;
+      expect(extendPrompt.generateQr, isFalse);
+      expect(extendPrompt.name, 'Phone');
+      await host.decideConnection(qrPrompt, true);
       expect(
-        (await client.post('/capabilities', {}, token: token))['extend'],
-        isTrue,
+        (await client.post('/connection/status', nearby))['state'],
+        'waiting',
       );
-      expect(await store.read('devices'), {tokenDigest(token): 'Test phone'});
-
-      expect((await client.post('/pair/status', ticket))['token'], token);
-
-      final session = randomToken();
-      final extension = {
-        'session': session,
-        'mode': 'extend',
-        'offer': 'sdp',
-        'clientDisplay': {'width': 1080, 'height': 2400},
-      };
-      expect(
-        (await client.post(
-          '/session/start',
-          extension,
-          token: token,
-        ))['answer'],
-        'answer-1',
+      expect(capture.starts, 0);
+      expect(usb.generation, 0);
+      await host.decideConnection(extendPrompt, true);
+      final token = field(
+        await client.post('/connection/status', nearby),
+        'token',
       );
-      expect(host.activeMode, DisplayMode.extend);
-      expect(
-        (await client.post('/session/start', {
-          ...extension,
-          'resume': true,
-        }, token: token))['answer'],
-        'answer-2',
-      );
-      expect(capture.starts, 1);
-      expect(capture.desktop.closedPeers, 1);
-      expect(capture.desktop.closedDisplays, 0);
-
-      await Future<void>.delayed(const Duration(seconds: 3));
-      expect(host.activeMode, isNull);
-      expect(capture.desktop.closedPeers, 2);
-      expect(capture.desktop.closedDisplays, 1);
       await expectLater(
         client.post('/session/start', {
-          ...extension,
+          ...details,
+          'mode': 'mirror',
+        }, token: token),
+        throwsA(_status(400)),
+      );
+      await expectLater(
+        client.post('/session/start', {
+          ...details,
+          'session': randomToken(),
+        }, token: token),
+        throwsA(_status(401)),
+      );
+      final first = await client.post('/session/start', details, token: token);
+      final resumed = await client.post('/session/start', {
+        ...details,
+        'resume': true,
+      }, token: token);
+      expect(first['answer'], 'answer-1');
+      expect(resumed['answer'], 'answer-2');
+      expect(capture.starts, 1);
+      expect(capture.desktop.closedDisplays, 0);
+
+      // Reap the short session lease on the next request.
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      await expectLater(
+        client.post('/session/start', {
+          ...details,
           'resume': true,
         }, token: token),
-        throwsA(
-          isA<LinkException>().having(
-            (failure) => failure.status,
-            'status',
-            410,
-          ),
-        ),
+        throwsA(_status(401)),
       );
-
-      await host.forget(tokenDigest(token));
+      await Future<void>.delayed(Duration.zero);
+      expect(capture.desktop.closedDisplays, 1);
       await expectLater(
-        client.post('/capabilities', {}, token: token),
-        throwsA(
-          isA<LinkException>().having(
-            (failure) => failure.status,
-            'status',
-            401,
-          ),
-        ),
+        client.post('/connection/qr', nearby),
+        throwsA(_status(410)),
       );
+      await expectLater(
+        client.post('/connection/request', _request(id, invitation)),
+        throwsA(_status(403)),
+      );
+      expect(await store.read('devices'), legacy);
     },
-    timeout: const Timeout(Duration(seconds: 45)),
   );
+
+  test('Decline, cancel and expiry release both approval stages and unused QR codes', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'aedux-expiry-test-',
+    );
+    final store = LocalStore(directory);
+    addTearDown(() => directory.delete(recursive: true));
+    final identity = await HostIdentity.load(store);
+    final capture = TestCapture();
+    var now = DateTime(2030);
+    final host = HostService(store, identity, capture, 'Host', now: () => now);
+    addTearDown(host.shutdown);
+    await host.start(loopbackOnly: true);
+    final endpoint = HostAddress('127.0.0.1', identity.pin);
+    final client = LocalClient(endpoint, port: host.localPort);
+    addTearDown(client.close);
+    for (final stage in ['nearby', 'scan', 'extend', 'approved']) {
+      for (final outcome in ['decline', 'cancel', 'expire']) {
+        if (outcome == 'decline' && (stage == 'scan' || stage == 'approved')) {
+          continue;
+        }
+        final id = randomToken();
+        final pending = {'session': id, 'name': 'Phone'};
+        String? token;
+        await client.post('/connection/qr', pending);
+        if (stage != 'nearby') {
+          await host.decideConnection(host.connectionPrompt!, true);
+        }
+        if (stage == 'extend' || stage == 'approved') {
+          final invite = host.invite(endpoint.address, LinkTransport.lan)!;
+          await client.post('/connection/request', _request(id, invite));
+        }
+        if (stage == 'approved') {
+          await host.decideConnection(host.connectionPrompt!, true);
+          token = field(
+            await client.post('/connection/status', pending),
+            'token',
+          );
+        }
+        switch (outcome) {
+          case 'decline':
+            await host.decideConnection(host.connectionPrompt!, false);
+          case 'cancel':
+            await client.post('/connection/cancel', pending);
+          case 'expire':
+            now = now.add(connectionWindow);
+        }
+        await expectLater(
+          client.post('/connection/status', pending),
+          throwsA(_status(outcome == 'decline' ? 403 : 410)),
+        );
+        expect(host.connectionPending, isFalse);
+        expect(host.invite(endpoint.address, LinkTransport.lan), isNull);
+        if (token != null) {
+          await expectLater(
+            client.post('/session/start', pending, token: token),
+            throwsA(_status(401)),
+          );
+        }
+      }
+    }
+    await host.showConnectionQr(LinkTransport.lan);
+    final invite = host.invite(endpoint.address, LinkTransport.lan)!;
+    now = now.add(connectionWindow);
+    await expectLater(
+      client.post('/connection/request', _request(randomToken(), invite)),
+      throwsA(_status(403)),
+    );
+    expect(capture.starts, 0);
+  });
 }

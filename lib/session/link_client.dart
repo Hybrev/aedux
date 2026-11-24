@@ -12,12 +12,11 @@ class LocalClient {
       ..badCertificateCallback = (certificate, address, port) {
         final fingerprint = digest(certificate.der);
         final now = DateTime.now();
-        if (!sameSecret(fingerprint.substring(0, host.pin.length), host.pin) ||
+        if (!sameSecret(fingerprint, host.pin) ||
             now.isBefore(certificate.startValidity) ||
             now.isAfter(certificate.endValidity)) {
           return false;
         }
-        verifiedPin = fingerprint;
         return true;
       };
   }
@@ -25,7 +24,6 @@ class LocalClient {
   final HostAddress host;
   final int port;
   late final HttpClient _client;
-  String? verifiedPin;
 
   Future<Json> post(
     String path,
@@ -51,7 +49,7 @@ class LocalClient {
       return result;
     } on HandshakeException {
       throw const LinkException(
-        'Could not verify the computer. Check the pairing code.',
+        'Could not verify the computer. Scan its connection QR again.',
       );
     } on SocketException {
       throw LinkException(

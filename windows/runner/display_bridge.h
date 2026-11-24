@@ -25,8 +25,6 @@ class DisplayBridge {
 
   flutter::MethodChannel<Value> channel_;
   std::unique_ptr<WindowsCapture> capture_;
-  int32_t next_resolution_update_ = 1;
-  int32_t resolution_update_ = 0;
   aedux::VirtualDisplay display_;
 };
 

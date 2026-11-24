@@ -4,7 +4,6 @@
 #include <windows.h>
 
 #include <memory>
-#include <optional>
 
 #include "libwebrtc.h"
 
@@ -12,12 +11,10 @@ namespace aedux {
 class CaptureFrames {
  public:
   CaptureFrames(libwebrtc::scoped_refptr<libwebrtc::RTCVideoSource> source,
-                HMONITOR monitor, int resolution, int frame_rate, bool diagnostics);
+                HMONITOR monitor, int frame_rate, bool diagnostics);
   ~CaptureFrames();
 
   static bool IsSupported();
-  bool BeginResolutionUpdate(int resolution);
-  std::optional<bool> PollResolutionUpdate();
 
  private:
   class Impl;

@@ -38,19 +38,6 @@
     result([self.display canExtend] ? @YES : @NO);
   } else if ([call.method isEqualToString:@"requestScreenAccess"]) {
     [self requestScreenAccess:result];
-  } else if ([call.method isEqualToString:@"screens"]) {
-    NSMutableArray *screens = [NSMutableArray array];
-    for (NSScreen *screen in NSScreen.screens) {
-      NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
-      if (number == nil) continue;
-      NSDictionary *entry = @{@"id": number.stringValue, @"name": screen.localizedName};
-      if (number.unsignedIntValue == CGMainDisplayID()) {
-        [screens insertObject:entry atIndex:0];
-      } else {
-        [screens addObject:entry];
-      }
-    }
-    result(screens);
   } else if ([call.method isEqualToString:@"create"]) {
     NSDictionary *arguments = [call.arguments isKindOfClass:NSDictionary.class]
         ? call.arguments : nil;
@@ -66,7 +53,7 @@
     NSString *sourceID = arguments[@"display"];
     CGSize sourceSize = [self.display captureSizeForSource:sourceID
                                                diagnostics:[arguments[@"diagnostics"] boolValue]];
-    if ([arguments[@"extend"] boolValue] && CGSizeEqualToSize(sourceSize, CGSizeZero)) {
+    if (CGSizeEqualToSize(sourceSize, CGSizeZero)) {
       result([FlutterError errorWithCode:@"display_size"
                                  message:@"macOS did not apply the requested monitor size."
                                  details:nil]);

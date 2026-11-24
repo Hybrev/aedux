@@ -3,20 +3,26 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
-import 'host_pairing.dart';
+import 'host_connections.dart';
 import 'local_link.dart';
 
 class HostRequests {
-  HostRequests(this.pairing, this.expire, this.capabilities, this.session);
+  HostRequests(
+    this.connections,
+    this.expire,
+    this.requireAvailable,
+    this.cancelPending,
+    this.session,
+  );
 
-  final HostPairing pairing;
+  final HostConnections connections;
   final void Function() expire;
-  final Future<Json> Function() capabilities;
+  final Future<void> Function(LinkTransport) requireAvailable;
+  final Future<void> Function(String, String, LinkTransport) cancelPending;
   final Future<Json> Function(
     String path,
     Json data,
     String owner,
-    String device,
     LinkTransport transport,
   )
   session;
@@ -64,18 +70,40 @@ class HostRequests {
     LinkTransport transport,
   ) async {
     expire();
-    if (path == '/pair/start') return pairing.startRequest(data, transport);
-    if (path == '/pair/status') return pairing.requestStatus(data, transport);
-
-    if (authorization == null || !authorization.startsWith('Bearer ')) {
-      throw const LinkException('Pair this phone first.', 401);
+    switch (path) {
+      case '/connection/qr':
+        await requireAvailable(transport);
+        expire();
+        return connections.requestQr(data, transport);
+      case '/connection/request':
+        await requireAvailable(transport);
+        expire();
+        return connections.requestExtend(data, transport);
+      case '/connection/status':
+        return connections.status(data, transport);
+      case '/connection/cancel':
+        if (connections.cancel(data, transport) case final request?) {
+          await cancelPending(request.id, request.owner, transport);
+        }
+        return {};
+      case '/session/prepare':
+      case '/session/start':
+      case '/session/keepalive':
+      case '/session/end':
+        if (authorization == null || !authorization.startsWith('Bearer ')) {
+          throw const LinkException('Get approval on the computer first.', 401);
+        }
+        return session(
+          path,
+          data,
+          tokenDigest(authorization.substring(7)),
+          transport,
+        );
+      default:
+        throw const LinkException(
+          'Unknown request. Update Aedux on both devices.',
+          404,
+        );
     }
-    final owner = tokenDigest(authorization.substring(7));
-    final device = pairing.paired[owner];
-    if (device == null) {
-      throw const LinkException('Pair this phone again.', 401);
-    }
-    if (path == '/capabilities') return capabilities();
-    return session(path, data, owner, device, transport);
   }
 }

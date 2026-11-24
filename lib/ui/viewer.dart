@@ -35,7 +35,6 @@ class Viewer extends StatefulWidget {
 
 typedef _ViewerData = ({
   String device,
-  DisplayMode mode,
   ReceiverState state,
   LinkTransport transport,
   String? error,
@@ -50,8 +49,7 @@ class _ViewerState extends State<Viewer> {
   _ViewerData _read() {
     final receiver = widget.receiver;
     return (
-      device: receiver.selected?.displayName ?? 'Computer',
-      mode: receiver.mode,
+      device: receiver.computerName ?? 'Computer',
       state: receiver.state,
       transport: receiver.transport,
       error: receiver.message,
@@ -119,14 +117,10 @@ class _ViewerState extends State<Viewer> {
     child: SessionViewer(
       key: ObjectKey(widget.receiver),
       device: _data.device,
-      mode: _data.mode,
       state: _data.state,
       transport: _data.transport,
       onUpdateUsbAddress: widget.onUpdateUsbAddress,
       error: _data.error,
-      onRetry: () => widget.receiver.connect(
-        readDisplaySize: viewerDisplaySizeReader(context),
-      ),
       onDisconnect: widget.onDisconnect,
       stream: _renderedStream,
       performance: widget.receiver.performance,
@@ -140,9 +134,7 @@ class SessionViewer extends StatefulWidget {
   const SessionViewer({
     super.key,
     required this.device,
-    required this.mode,
     required this.state,
-    required this.onRetry,
     required this.onDisconnect,
     this.stream,
     this.error,
@@ -154,9 +146,7 @@ class SessionViewer extends StatefulWidget {
   });
 
   final String device;
-  final DisplayMode mode;
   final ReceiverState state;
-  final VoidCallback onRetry;
   final VoidCallback onDisconnect;
   final Widget? stream;
   final String? error;
@@ -174,7 +164,6 @@ class _SessionViewerState extends State<SessionViewer> {
   final _stageKey = GlobalKey();
   final _headerKey = GlobalKey();
   final _actionsKey = GlobalKey();
-  final _retryFocus = FocusNode(debugLabel: 'Retry session');
   final _endFocus = FocusNode(debugLabel: 'End session');
   final _closePanelFocus = FocusNode(debugLabel: 'Close session controls');
   final _openPanelFocus = FocusNode(debugLabel: 'Show session controls');
@@ -257,15 +246,6 @@ class _SessionViewerState extends State<SessionViewer> {
       _panelVisible = true;
       _transferPanelFocus(_openPanelFocus, _closePanelFocus);
     }
-    if (oldWidget.state == ReceiverState.failed &&
-        widget.state == ReceiverState.connecting &&
-        _retryFocus.hasFocus) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && widget.state != ReceiverState.failed) {
-          _endFocus.requestFocus();
-        }
-      });
-    }
   }
 
   void _transferPanelFocus(FocusNode from, FocusNode to) {
@@ -287,7 +267,6 @@ class _SessionViewerState extends State<SessionViewer> {
   void dispose() {
     _window.close();
     if (_performanceHudEnabled) widget.onPerformanceHudChanged?.call(false);
-    _retryFocus.dispose();
     _endFocus.dispose();
     _closePanelFocus.dispose();
     _openPanelFocus.dispose();
@@ -311,9 +290,7 @@ class _SessionViewerState extends State<SessionViewer> {
         widget.onUpdateUsbAddress != null;
     final secondary = Theme.of(context).textTheme.bodySmall
         ?.copyWith(color: surfaces.viewerSecondary);
-    final content = widget.mode == DisplayMode.extend
-        ? 'Extended desktop'
-        : 'Mirrored desktop';
+    const content = 'Extended desktop';
     final metadata = widget.state == ReceiverState.connected
         ? '$content · ${widget.transport.label}'
         : '${widget.device} · $content · ${widget.transport.label}';
@@ -401,14 +378,6 @@ class _SessionViewerState extends State<SessionViewer> {
               widget.error != null &&
               widget.error != 'Connection lost.')
             Text(widget.error!, style: secondary),
-          if (failed)
-            CloudButton(
-              key: const ValueKey('retry-session'),
-              variant: CloudButtonVariant.viewer,
-              focusNode: _retryFocus,
-              onPressed: widget.onRetry,
-              child: const Text('Retry'),
-            ),
           if (updatingUsb)
             CloudButton(
               variant: CloudButtonVariant.viewer,
@@ -438,12 +407,12 @@ class _SessionViewerState extends State<SessionViewer> {
             ),
           CloudButton(
             key: const ValueKey('end-session'),
-            variant: failed || updatingUsb
+            variant: updatingUsb
                 ? CloudButtonVariant.viewerSecondary
                 : CloudButtonVariant.viewer,
             focusNode: _endFocus,
             onPressed: widget.onDisconnect,
-            child: Text(failed ? 'Choose another device' : 'Disconnect'),
+            child: Text(failed ? 'Back to connections' : 'Disconnect'),
           ),
         ],
       ),

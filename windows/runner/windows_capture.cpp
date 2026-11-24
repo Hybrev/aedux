@@ -138,7 +138,7 @@ class Peer : public RTCPeerConnectionObserver {
 
 class WindowsCapture::Impl {
  public:
-  Impl(HMONITOR monitor, int resolution, int frame_rate, bool diagnostics) {
+  Impl(HMONITOR monitor, int frame_rate, bool diagnostics) {
     static std::once_flag lib_initialized;
     std::call_once(lib_initialized, [] { LibWebRTC::Initialize(); });
     factory = LibWebRTC::CreateRTCPeerConnectionFactory();
@@ -151,7 +151,7 @@ class WindowsCapture::Impl {
       track = factory->CreateVideoTrack(source, "aedux-desktop-video");
       if (!track) throw std::runtime_error("Could not create a desktop video track");
       frames_ = std::make_unique<aedux::CaptureFrames>(
-          source, monitor, resolution, frame_rate, diagnostics);
+          source, monitor, frame_rate, diagnostics);
     } catch (...) {
       track = nullptr;
       factory->Terminate();
@@ -171,32 +171,16 @@ class WindowsCapture::Impl {
   std::map<int, std::unique_ptr<Peer>> peers;
   int next_id = 1;
 
-  bool BeginResolutionUpdate(int resolution) {
-    return frames_->BeginResolutionUpdate(resolution);
-  }
-
-  std::optional<bool> PollResolutionUpdate() {
-    return frames_->PollResolutionUpdate();
-  }
-
  private:
   std::unique_ptr<aedux::CaptureFrames> frames_;
 };
 
-WindowsCapture::WindowsCapture(HMONITOR monitor, int resolution, int frame_rate, bool diagnostics)
-    : impl_(std::make_unique<Impl>(monitor, resolution, frame_rate, diagnostics)) {}
+WindowsCapture::WindowsCapture(HMONITOR monitor, int frame_rate, bool diagnostics)
+    : impl_(std::make_unique<Impl>(monitor, frame_rate, diagnostics)) {}
 WindowsCapture::~WindowsCapture() = default;
 
 bool WindowsCapture::IsSupported() {
   return aedux::CaptureFrames::IsSupported();
-}
-
-bool WindowsCapture::BeginResolutionUpdate(int resolution) {
-  return impl_->BeginResolutionUpdate(resolution);
-}
-
-std::optional<bool> WindowsCapture::PollResolutionUpdate() {
-  return impl_->PollResolutionUpdate();
 }
 
 int WindowsCapture::Answer(const std::string& offer,

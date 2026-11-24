@@ -34,12 +34,13 @@ class LinkException implements Exception {
   String toString() => message;
 }
 
-enum DisplayMode { mirror, extend }
+const connectionWindow = Duration(minutes: 3);
+final _connectionSecret = RegExp(r'^[A-Za-z0-9_-]{43}=$');
+
+bool isConnectionSecret(String value) => _connectionSecret.hasMatch(value);
 
 String randomToken() =>
     base64Url.encode(List.generate(32, (_) => _random.nextInt(256)));
-
-String newPairCode() => _random.nextInt(1000000).toString().padLeft(6, '0');
 
 String digest(List<int> bytes) => sha256.convert(bytes).toString();
 String tokenDigest(String token) => digest(utf8.encode(token));
@@ -81,8 +82,8 @@ Future<Json> readJson(Stream<List<int>> stream) async {
 class HostAddress {
   HostAddress(this.address, this.pin, {this.transport = LinkTransport.lan}) {
     if (!isSupportedAddress(address) ||
-        !RegExp(r'^(?:[a-f0-9]{16}|[a-f0-9]{64})$').hasMatch(pin)) {
-      throw const LinkException('Check the computer address and pairing code.');
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(pin)) {
+      throw const LinkException('Invalid computer address or fingerprint.');
     }
   }
 
@@ -94,75 +95,56 @@ class HostAddress {
       InternetAddress.tryParse(address)?.type == InternetAddressType.IPv4;
 }
 
-class PairInvite {
-  PairInvite(this.host, this.code) {
-    if (!RegExp(r'^\d{6}$').hasMatch(code)) {
-      throw const LinkException('Check the pairing code.');
+class ConnectionInvite {
+  ConnectionInvite(this.host, this.secret) {
+    if (!isConnectionSecret(secret)) {
+      throw const LinkException(
+        'Scan the connection QR shown on the computer.',
+      );
     }
   }
 
   final HostAddress host;
-  final String code;
+  final String secret;
 
   String get qr => Uri(
     scheme: 'aedux',
     host: host.address,
-    path: '/pair',
+    path: '/connect',
     queryParameters: {
       'fingerprint': host.pin,
-      'code': code,
+      'invite': secret,
       if (host.transport == LinkTransport.usb) 'transport': 'usb',
     },
   ).toString();
 
-  String get manualCode {
-    final prefix = host.pin.substring(0, 16).toUpperCase();
-    return '${prefix.substring(0, 4)}-${prefix.substring(4, 8)}-'
-        '${prefix.substring(8, 12)}-${prefix.substring(12)}-$code';
-  }
-
-  factory PairInvite.fromQr(String raw) {
+  factory ConnectionInvite.fromQr(String raw) {
+    const invalid = LinkException(
+      'Scan the connection QR shown on the computer.',
+    );
     final uri = Uri.tryParse(raw);
     if (uri == null ||
         uri.scheme != 'aedux' ||
-        uri.path != '/pair' ||
-        uri.queryParameters['fingerprint']?.length != 64 ||
-        (uri.queryParameters['transport'] != null &&
-            uri.queryParameters['transport'] != 'usb')) {
-      throw const LinkException(
-        'Scan the pairing QR code shown on the computer.',
-      );
+        uri.path != '/connect' ||
+        uri.hasPort ||
+        uri.userInfo.isNotEmpty) {
+      throw invalid;
     }
-    return PairInvite(
+    final Map<String, String> parameters;
+    try {
+      parameters = uri.queryParameters;
+    } on FormatException {
+      throw invalid;
+    }
+    final transport = parameters['transport'];
+    if (transport != null && transport != 'usb') throw invalid;
+    return ConnectionInvite(
       HostAddress(
         uri.host,
-        uri.queryParameters['fingerprint']!,
-        transport: uri.queryParameters['transport'] == 'usb'
-            ? LinkTransport.usb
-            : LinkTransport.lan,
+        parameters['fingerprint'] ?? '',
+        transport: transport == 'usb' ? LinkTransport.usb : LinkTransport.lan,
       ),
-      uri.queryParameters['code'] ?? '',
-    );
-  }
-
-  factory PairInvite.fromManual(
-    String address,
-    String code, {
-    LinkTransport transport = LinkTransport.lan,
-  }) {
-    final compact = code.replaceAll(RegExp(r'[-\s]'), '').toLowerCase();
-    if (compact.length != 22) {
-      throw const LinkException(
-        'Enter the full pairing code shown on the computer.',
-      );
-    }
-    return PairInvite(
-      HostAddress(
-        address.trim(),
-        compact.substring(0, 16),
-        transport: transport,
-      ),
-      compact.substring(16),
+      parameters['invite'] ?? '',
     );
   }
 }

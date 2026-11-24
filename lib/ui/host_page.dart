@@ -3,8 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../platform/desktop_capture.dart';
 import '../session/host_service.dart';
 import '../session/local_link.dart';
-import 'adaptive_form.dart';
-import 'host_pairing.dart';
+import 'host_connection.dart';
 import 'shared.dart';
 
 class HostPage extends StatefulWidget {
@@ -19,36 +18,21 @@ class HostPage extends StatefulWidget {
 class _HostPageState extends State<HostPage> {
   final _connectionKey = GlobalKey();
   final _settingsKey = GlobalKey();
-  final _quality = ExpansibleController();
 
   HostService get host => widget.host;
-
-  @override
-  void dispose() {
-    _quality.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: host,
     builder: (context, _) {
       final device = host.connectedDevice;
-      final mode = host.activeMode;
-      final request = host.pairing;
       final notices = <Widget>[
         if (host.error case final error?)
           StatusPanel(title: error, icon: Icons.error_outline),
-        if (request != null && request.token == null && !request.denied)
-          CloudPanel(
-            child: HostApproval(
-              key: ObjectKey(request),
-              request: request,
-              onDecision: host.approve,
-            ),
-          ),
+        if (host.connectionMessage case final message?)
+          StatusPanel(title: message, icon: Icons.info_outline),
       ];
-      if (device != null && mode != null) {
+      if (device != null) {
         return SetupPage(
           title: 'Session active',
           desktop: true,
@@ -58,7 +42,7 @@ class _HostPageState extends State<HostPage> {
               notice,
               const SizedBox(height: 24),
             ],
-            _ActiveSession(host: host, device: device, mode: mode),
+            _ActiveSession(host: host, device: device),
           ],
         );
       }
@@ -74,15 +58,11 @@ class _HostPageState extends State<HostPage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: 24,
                 children: [
-                  _HostDevices(host: host),
+                  _HostConnection(host: host),
                   ...notices,
                 ],
               );
-              final settings = _HostSettings(
-                key: _settingsKey,
-                host: host,
-                quality: _quality,
-              );
+              final settings = _HostSettings(key: _settingsKey, host: host);
               return KeepFocusVisible(
                 constraints: bounds,
                 child: Align(
@@ -142,8 +122,8 @@ class _HostPane extends StatelessWidget {
   );
 }
 
-class _HostDevices extends StatelessWidget {
-  const _HostDevices({required this.host});
+class _HostConnection extends StatelessWidget {
+  const _HostConnection({required this.host});
 
   final HostService host;
 
@@ -153,173 +133,67 @@ class _HostDevices extends StatelessWidget {
     spacing: 24,
     children: [
       const ScreenTitle('Connect a display', desktop: true),
-      if (host.paired.isNotEmpty)
-        Text(
-          'On your phone, choose ${host.name}.',
-          style: Theme.of(context).textTheme.titleLarge?.copyWith(
-            fontWeight: FontWeight.w200,
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-          ),
+      if (!host.listening)
+        const StatusText('Starting local host…', icon: Icons.sync)
+      else if (!host.canExtend) ...[
+        StatusPanel(title: host.extendUnavailable, icon: Icons.info_outline),
+        CloudButton(
+          variant: CloudButtonVariant.secondary,
+          onPressed: host.refreshExtendSupport,
+          child: const Text('Check Extend support'),
         ),
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: 8,
-        children: [
-          CloudButton(
-            variant: host.paired.isEmpty
-                ? CloudButtonVariant.primary
-                : CloudButtonVariant.secondary,
-            onPressed: host.listening
-                ? () => showAdaptiveForm<void>(
-                    context,
-                    (_) => HostPairingDialog(host: host),
-                  )
-                : null,
-            icon: const Icon(Icons.qr_code),
-            child: const Text('Pair with QR code'),
+      ] else if (host.connectionPrompt case final prompt?)
+        CloudPanel(
+          child: HostApproval(
+            key: ValueKey((prompt.id, prompt.generateQr)),
+            prompt: prompt,
+            onDecision: (approved) => host.decideConnection(prompt, approved),
           ),
-          CloudButton(
-            variant: CloudButtonVariant.secondary,
-            onPressed: () => showDialog<void>(
-              context: context,
-              builder: (_) => PairedPhonesDialog(host: host),
-            ),
-            icon: const Icon(Icons.phone_android),
-            child: const Text('Paired devices'),
+        )
+      else if (host.inviteTransport case final transport?)
+        CloudPanel(
+          child: HostConnectionQr(
+            key: ValueKey(transport),
+            host: host,
+            transport: transport,
           ),
-        ],
-      ),
-      if (!host.listening || host.busy || host.paired.isNotEmpty)
-        StatusText(
-          !host.listening
-              ? 'Starting local host…'
-              : host.busy
-              ? 'Updating display session…'
-              : 'Waiting for a phone',
-          icon: host.listening && !host.busy ? Icons.phone_android : Icons.sync,
+        )
+      else if (host.busy || host.connectionPending)
+        const StatusText('Starting Extend…', icon: Icons.sync)
+      else ...[
+        Text('Choose ${host.name} on your phone.'),
+        CloudButton(
+          onPressed: () => host.showConnectionQr(LinkTransport.lan),
+          icon: const Icon(Icons.qr_code_2),
+          child: const Text('Show connection QR'),
         ),
+      ],
     ],
   );
 }
 
 class _HostSettings extends StatelessWidget {
-  const _HostSettings({super.key, required this.host, required this.quality});
+  const _HostSettings({super.key, required this.host});
 
   final HostService host;
-  final ExpansibleController quality;
 
   @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 24,
-      children: [
-        CloudPanel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 16,
-            children: [
-              const SectionHeading('Displays'),
-              if (!host.canExtend)
-                const Text('This computer supports Mirror only.'),
-              if (host.displays.isNotEmpty)
-                CloudSelect<String>(
-                  label: 'Mirror display',
-                  value:
-                      host.displays.any(
-                        (display) => display.id == host.mirrorSource,
-                      )
-                      ? host.mirrorSource
-                      : null,
-                  placeholder: 'Default display',
-                  onChanged: host.busy ? null : host.selectMirrorSource,
-                  options: {
-                    for (final display in host.displays)
-                      display.id: display.name,
-                  },
-                ),
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: CloudButton(
-                  variant: CloudButtonVariant.text,
-                  onPressed: host.busy ? null : host.refreshDisplays,
-                  child: const Text('Refresh displays'),
-                ),
-              ),
-            ],
-          ),
-        ),
-        CloudPanel(child: _StreamQuality(host, quality)),
-        CloudPanel(child: _UsbAdapterSettings(host)),
-      ],
-    );
-  }
-}
-
-class _StreamQuality extends StatelessWidget {
-  const _StreamQuality(this.host, this.controller);
-
-  final HostService host;
-  final ExpansibleController controller;
-
-  @override
-  Widget build(BuildContext context) {
-    final type = Theme.of(context).textTheme;
-    final summary = [
-      '${host.savedResolution.lines}p',
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    spacing: 24,
+    children: [
       if (host.supportsExtendQuality)
-        switch (host.savedExtendQuality) {
-          StreamResolution.p1080 => 'Smooth',
-          StreamResolution.p720 => 'Lower bandwidth',
-          StreamResolution.native => 'Native',
-          StreamResolution.p540 => '540p',
-        },
-    ].join(' · ');
-    return FocusRing(
-      child: ExpansionTile(
-        key: const PageStorageKey('host-stream-quality'),
-        controller: controller,
-        tilePadding: EdgeInsets.zero,
-        shape: const Border(),
-        collapsedShape: const Border(),
-        title: Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 12,
-          runSpacing: 4,
-          children: [
-            const SectionHeading('Stream quality'),
-            Text(
-              host.resolutionUnsaved || host.extendQualityUnsaved
-                  ? '$summary · Unsaved changes'
-                  : summary,
-              style: type.bodySmall,
-            ),
-          ],
-        ),
-        children: [
-          const SizedBox(height: 16),
-          _StreamResolutionSelector(host),
-          if (host.supportsExtendQuality) ...[
-            const SizedBox(height: 16),
-            _StreamResolutionSelector(host, extend: true),
-          ],
-        ],
-      ),
-    );
-  }
+        CloudPanel(child: _StreamQualitySelect(host)),
+      CloudPanel(child: _UsbAdapterSettings(host)),
+    ],
+  );
 }
 
 class _ActiveSession extends StatelessWidget {
-  const _ActiveSession({
-    required this.host,
-    required this.device,
-    required this.mode,
-  });
+  const _ActiveSession({required this.host, required this.device});
 
   final HostService host;
   final String device;
-  final DisplayMode mode;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -329,25 +203,19 @@ class _ActiveSession extends StatelessWidget {
       const StatusText('Connected', icon: Icons.check),
       DeviceRow(name: device, icon: Icons.phone_android, detail: 'Receiver'),
       const Divider(),
-      _SessionDetail(
-        label: 'Display mode',
-        value: modeName(mode == DisplayMode.extend),
-      ),
       _SessionDetail(label: 'Connection', value: host.activeTransport.label),
       if (host.activeTransport == LinkTransport.usb)
         _SessionDetail(
           label: 'USB address',
           value: host.usb.address ?? 'Waiting for the USB tether',
         ),
-      if (mode == DisplayMode.mirror) _StreamResolutionSelector(host),
       if (host.activeExtendDisplay case final display?) ...[
         _SessionDetail(
           label: 'Virtual monitor',
           value: '${display.monitor} px',
         ),
         _SessionDetail(label: 'Video target', value: '${display.video} px'),
-        if (host.supportsExtendQuality)
-          _StreamResolutionSelector(host, extend: true),
+        if (host.supportsExtendQuality) _StreamQualitySelect(host),
       ],
       const SizedBox(height: 8),
       CloudButton(onPressed: host.endSession, child: const Text('Disconnect')),
@@ -385,7 +253,7 @@ class _UsbAdapterSettings extends StatelessWidget {
             label: 'USB adapter',
             value: selected,
             placeholder: 'Select an adapter',
-            onChanged: host.busy || host.pairing != null
+            onChanged: host.busy || host.connectionPending
                 ? null
                 : (id) => host.refreshUsbAdapters(selection: id),
             options: {
@@ -401,16 +269,10 @@ class _UsbAdapterSettings extends StatelessWidget {
             alignment: AlignmentDirectional.centerStart,
             child: CloudButton(
               variant: CloudButtonVariant.secondary,
-              onPressed: host.busy
+              onPressed: !host.canExtend || host.busy || host.connectionPending
                   ? null
-                  : () => showAdaptiveForm<void>(
-                      context,
-                      (_) => HostPairingDialog(
-                        host: host,
-                        transport: LinkTransport.usb,
-                      ),
-                    ),
-              child: const Text('Pair over USB'),
+                  : () => host.showConnectionQr(LinkTransport.usb),
+              child: const Text('Show USB connection QR'),
             ),
           ),
       ],
@@ -418,45 +280,31 @@ class _UsbAdapterSettings extends StatelessWidget {
   }
 }
 
-class _StreamResolutionSelector extends StatelessWidget {
-  const _StreamResolutionSelector(this.host, {this.extend = false});
-
-  final bool extend;
+class _StreamQualitySelect extends StatelessWidget {
+  const _StreamQualitySelect(this.host);
 
   final HostService host;
 
   @override
   Widget build(BuildContext context) {
-    final label = extend ? 'Extend video quality' : 'Mirror stream resolution';
-    final selected = extend ? host.extendQuality : host.resolution;
-    final updating = extend
-        ? host.updatingExtendQuality
-        : host.updatingResolution;
-    final error = extend ? host.extendQualityError : host.resolutionError;
-    final unsaved = extend ? host.extendQualityUnsaved : host.resolutionUnsaved;
-    final select = extend ? host.selectExtendQuality : host.selectResolution;
-    final presets = extend
-        ? StreamResolution.extendPresets
-        : StreamResolution.mirrorPresets;
+    final selected = host.extendQuality;
+    final updating = host.updatingExtendQuality;
+    final error = host.extendQualityError;
+    final unsaved = host.extendQualityUnsaved;
+    final select = host.selectExtendQuality;
     final enabled = host.listening && !host.busy && !updating;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 8,
       children: [
         CloudSelect<StreamResolution>(
-          label: label,
+          label: 'Stream quality',
           value: selected,
           onChanged: enabled ? select : null,
-          options: {
-            for (final resolution in presets)
-              resolution: extend
-                  ? switch (resolution) {
-                      StreamResolution.p1080 => 'Smooth (1080p)',
-                      StreamResolution.p720 => 'Lower bandwidth (720p)',
-                      StreamResolution.native => 'Native',
-                      StreamResolution.p540 => '540p',
-                    }
-                  : '${resolution.lines}p',
+          options: const {
+            StreamResolution.p1080: 'Smooth (1080p)',
+            StreamResolution.p720: 'Lower bandwidth (720p)',
+            StreamResolution.native: 'Native',
           },
         ),
         if (updating || error != null)

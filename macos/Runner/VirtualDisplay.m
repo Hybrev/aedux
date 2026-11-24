@@ -7,8 +7,7 @@
 
 #import "../../native/stream_size.h"
 
-// Resolve these private interfaces at runtime so a macOS update can disable
-// Extend cleanly without preventing Mirror from starting.
+// Resolve these private interfaces at runtime to detect Extend support.
 @protocol AeduxDisplayDescriptor
 @property(nonatomic) unsigned int vendorID;
 @property(nonatomic) unsigned int productID;

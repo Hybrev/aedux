@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:aedux/session/display_size.dart';
 import 'package:aedux/session/local_link.dart';
-import 'package:aedux/session/paired_host.dart';
+import 'package:aedux/session/receiver_connection.dart';
 import 'package:aedux/session/receiver_session.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -96,7 +96,7 @@ void main() {
               : null;
         });
         addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-        final host = PairedHost(
+        final host = ApprovedConnection(
           HostAddress('127.0.0.1', 'a' * 64),
           'Mac',
           'token',
@@ -112,12 +112,10 @@ void main() {
         final peer = _Peer(beforeOffer: () => size = unfolded)
           ..finishClose.complete();
         final session = ReceiverSession(
-          () => host,
-          () => DisplayMode.extend,
           clientFor: (_) => client,
           createPeer: ({relay}) async => peer,
         );
-        await session.connect(readDisplaySize: () => size);
+        await session.connect(host, randomToken(), readDisplaySize: () => size);
         expect(client.starts.single['clientDisplay'], {
           ...unfolded.toJson(),
           'refreshRates': [60],
@@ -157,16 +155,19 @@ void main() {
     testWidgets(
       'terminal failure releases old peer exactly once on ${retry ? "retry" : "disconnect"}',
       (tester) async {
-        final host = PairedHost(
+        const channel = MethodChannel('aedux/client_display');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (_) async => null);
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+        final host = ApprovedConnection(
           HostAddress('127.0.0.1', 'a' * 64),
           'Mac',
           'token',
         );
-        final client = _Client();
+        final size = DisplaySize.fromCapture(1080, 2400)!;
+        final client = _Client()..appliedDisplay = size.toJson();
         final peers = <_Peer>[];
         final session = ReceiverSession(
-          () => host,
-          () => DisplayMode.mirror,
           clientFor: (_) => client,
           createPeer: ({relay}) async {
             final peer = _Peer();
@@ -174,7 +175,7 @@ void main() {
             return peer;
           },
         );
-        await session.connect();
+        await session.connect(host, randomToken(), readDisplaySize: () => size);
         session.media = _Media();
         session.videoStarted();
         await tester.pump(const Duration(seconds: 6));
@@ -182,7 +183,9 @@ void main() {
         expect(session.media, isNull);
         expect(session.message, 'Lease expired');
         expect(peers.single.closes, 1);
-        final next = retry ? session.connect() : session.disconnect();
+        final next = retry
+            ? session.connect(host, randomToken(), readDisplaySize: () => size)
+            : session.disconnect();
         await tester.pump();
         expect(peers, hasLength(1));
         peers.first.finishClose.complete();

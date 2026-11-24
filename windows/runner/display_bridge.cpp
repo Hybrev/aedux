@@ -11,28 +11,6 @@
 
 #include "../../native/stream_size.h"
 
-namespace {
-BOOL CALLBACK AddMonitor(HMONITOR monitor, HDC, LPRECT, LPARAM context) {
-  auto* screens = reinterpret_cast<flutter::EncodableList*>(context);
-  MONITORINFO info = {};
-  info.cbSize = sizeof(info);
-  if (!GetMonitorInfoW(monitor, &info)) return TRUE;
-  flutter::EncodableValue data(flutter::EncodableMap{
-      {flutter::EncodableValue("id"),
-       flutter::EncodableValue(std::to_string(reinterpret_cast<uintptr_t>(monitor)))},
-      {flutter::EncodableValue("name"),
-       flutter::EncodableValue(std::string(info.dwFlags & MONITORINFOF_PRIMARY
-           ? "Primary display" : "Display " + std::to_string(screens->size() + 1)))},
-  });
-  if (info.dwFlags & MONITORINFOF_PRIMARY) {
-    screens->insert(screens->begin(), std::move(data));
-  } else {
-    screens->push_back(std::move(data));
-  }
-  return TRUE;
-}
-}  // namespace
-
 DisplayBridge::DisplayBridge(flutter::BinaryMessenger* messenger)
     : channel_(messenger, "aedux/display",
                &flutter::StandardMethodCodec::GetInstance()) {
@@ -77,7 +55,7 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
         result.Error("display_busy", "A virtual display is already active.");
         break;
       case CreateResult::kDriverMissing:
-        result.Error("driver_missing", "Install the Aedux virtual display driver or use Mirror.");
+        result.Error("driver_missing", "Install the Aedux virtual display driver.");
         break;
       case CreateResult::kDriverUpgrade:
         result.Error("driver_upgrade", "Update the Aevro virtual display driver to use this monitor size.");
@@ -89,12 +67,6 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
     }
     return;
   }
-  if (call.method_name() == "screens") {
-    flutter::EncodableList screens;
-    EnumDisplayMonitors(nullptr, nullptr, AddMonitor, reinterpret_cast<LPARAM>(&screens));
-    result.Success(Value(std::move(screens)));
-    return;
-  }
   if (call.method_name() == "startCapture") {
     const auto* args = call.arguments() ? std::get_if<flutter::EncodableMap>(call.arguments()) : nullptr;
     const auto field = [args](const char* key) -> const Value* {
@@ -103,28 +75,24 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
       return it == args->end() ? nullptr : &it->second;
     };
     const auto* source = std::get_if<std::string>(field("display"));
-    const auto* extend = std::get_if<bool>(field("extend"));
-    const auto* resolution = std::get_if<int32_t>(field("resolution"));
     const auto* diagnostics = std::get_if<bool>(field("diagnostics"));
     const auto* frame_rate = std::get_if<int32_t>(field("frameRate"));
     uintptr_t handle = 0;
-    if (source == nullptr || resolution == nullptr ||
-        (*resolution != AEDUX_NATIVE_RESOLUTION && !AeduxValidResolution(*resolution)) ||
+    if (source == nullptr ||
         std::from_chars(source->data(), source->data() + source->size(),
                                              handle).ptr != source->data() + source->size() ||
         handle == 0 || capture_) {
-      result.Error("capture_source", "The selected display is unavailable.");
+      result.Error("capture_source", "The virtual monitor is unavailable.");
       return;
     }
     const auto monitor = reinterpret_cast<HMONITOR>(handle);
-    if (((extend && *extend) || *resolution == AEDUX_NATIVE_RESOLUTION) &&
-        display_.FindMonitor() != monitor) {
+    if (display_.FindMonitor() != monitor) {
       result.Error("display_size", "Windows did not apply the requested monitor size.");
       return;
     }
     try {
       capture_ = std::make_unique<WindowsCapture>(
-          monitor, *resolution,
+          monitor,
           frame_rate && *frame_rate == 30 ? 30 : 60, diagnostics && *diagnostics);
       result.Success();
     } catch (...) {
@@ -132,36 +100,7 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
     }
     return;
   }
-  if (call.method_name() == "beginResolutionUpdate") {
-    const auto* resolution = std::get_if<int32_t>(call.arguments());
-    if (!capture_ || !resolution || resolution_update_ ||
-        !AeduxValidResolution(*resolution) || !capture_->BeginResolutionUpdate(*resolution)) {
-      result.Error("capture_resolution", "The stream resolution could not be changed.");
-      return;
-    }
-    resolution_update_ = next_resolution_update_;
-    next_resolution_update_ = next_resolution_update_ == INT32_MAX
-                                  ? 1 : next_resolution_update_ + 1;
-    result.Success(Value(resolution_update_));
-    return;
-  }
-  if (call.method_name() == "pollResolutionUpdate") {
-    const auto* id = std::get_if<int32_t>(call.arguments());
-    if (!capture_ || !id || !resolution_update_ || *id != resolution_update_) {
-      result.Success(Value(false));
-      return;
-    }
-    const auto applied = capture_->PollResolutionUpdate();
-    if (applied.has_value()) {
-      resolution_update_ = 0;
-      result.Success(Value(*applied));
-    } else {
-      result.Success();
-    }
-    return;
-  }
   if (call.method_name() == "stopCapture") {
-    resolution_update_ = 0;
     capture_.reset();
     result.Success();
     return;
@@ -246,7 +185,6 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
 }
 
 void DisplayBridge::Remove() {
-  resolution_update_ = 0;
   capture_.reset();
   display_.Remove();
 }

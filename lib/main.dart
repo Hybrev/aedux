@@ -45,13 +45,13 @@ class _StartupState extends State<_Startup> {
 
   Future<void> _start() async {
     try {
-      final store = await LocalStore.open();
-      if (!mounted) return;
       if (Platform.isAndroid) {
-        final receiver = ReceiverController(store);
+        final receiver = ReceiverController();
         setState(() => _receiver = receiver);
         await receiver.initialize();
       } else {
+        final store = await LocalStore.open();
+        if (!mounted) return;
         final identity = await HostIdentity.load(store);
         if (!mounted) return;
         final computer = Platform.localHostname.split('.').first.trim();

@@ -12,7 +12,6 @@ class HostSessions {
     this.capture,
     this.usb,
     this.leaseDuration,
-    this._isPaired,
     this._notify,
     this._reportError,
   );
@@ -20,7 +19,6 @@ class HostSessions {
   final DesktopCapture capture;
   final UsbTether usb;
   final Duration leaseDuration;
-  final bool Function(String) _isPaired;
   final void Function() _notify;
   final void Function(String) _reportError;
   _UsbReservation? _usbReservation;
@@ -30,7 +28,6 @@ class HostSessions {
   bool _closed = false;
 
   String? get connectedDevice => _session?.name;
-  DisplayMode? get activeMode => _session?.mode;
   LinkTransport get activeTransport => _session?.transport ?? LinkTransport.lan;
   ExtendDisplay? get activeExtendDisplay {
     final display = _session?.extendDisplay;
@@ -56,12 +53,14 @@ class HostSessions {
     return true;
   }
 
-  Future<void> revoke(String owner) async {
-    if (_attempt case final attempt? when attempt.owner == owner) {
-      attempt.cancelled = true;
-    }
-    if (_session?.owner == owner) await endSession();
-    if (_usbReservation?.owner == owner) await _discardReservation();
+  String? nameFor(String id, String owner, LinkTransport transport) {
+    final session = _session;
+    return session != null &&
+            session.transport == transport &&
+            sameSecret(session.owner, owner) &&
+            sameSecret(session.id, id)
+        ? session.name
+        : null;
   }
 
   Future<void> endSession() {
@@ -117,15 +116,35 @@ class HostSessions {
     if (pending != null) await usb.release(pending.lease);
   }
 
+  Future<void> cancelPending(
+    String id,
+    String owner,
+    LinkTransport transport,
+  ) async {
+    final attempt = _attempt;
+    if (attempt != null &&
+        attempt.owner == owner &&
+        attempt.transport == transport &&
+        sameSecret(attempt.id, id)) {
+      attempt.cancelled = true;
+    }
+    final reservation = _usbReservation;
+    if (transport == LinkTransport.usb &&
+        reservation != null &&
+        reservation.owner == owner &&
+        sameSecret(reservation.id, id)) {
+      await _discardReservation();
+    }
+  }
+
   Future<Json> dispatch(
     String path,
     Json data,
     String owner,
     String device,
     LinkTransport transport,
-    String? mirrorSource,
-    StreamResolution resolution,
-    StreamResolution? extendQuality,
+    StreamResolution extendQuality,
+    bool Function() isAuthorized,
   ) async {
     if (_closed) {
       throw const LinkException('The desktop session has ended.', 410);
@@ -153,7 +172,7 @@ class HostSessions {
       try {
         final lease = await usb.prepare();
         if (attempt.cancelled ||
-            !_isPaired(owner) ||
+            !isAuthorized() ||
             !identical(session, _session)) {
           await usb.release(lease);
           throw const LinkException('The desktop session has ended.', 410);
@@ -172,20 +191,12 @@ class HostSessions {
       if (data['resume'] == true && !ownsSession) {
         throw const LinkException('The desktop session has ended.', 410);
       }
-      final mode = switch (data['mode']) {
-        'mirror' => DisplayMode.mirror,
-        'extend' => DisplayMode.extend,
-        _ => throw const LinkException('Unknown display mode.'),
-      };
-      if (session != null && session.mode != mode) {
-        throw const LinkException(
-          'The desktop session uses a different mode.',
-          409,
-        );
+      if (data['mode'] != 'extend') {
+        throw const LinkException('Unsupported display operation.');
       }
       final report = data['clientDisplay'];
       DisplaySize? requestedSize;
-      if (mode == DisplayMode.extend && data['resume'] != true) {
+      if (data['resume'] != true) {
         if (session != null) {
           throw const LinkException(
             'End the active Extend session first.',
@@ -195,7 +206,7 @@ class HostSessions {
         requestedSize = DisplaySize.parse(report)?.fitMonitor();
         if (requestedSize == null) {
           throw const LinkException(
-            'The receiver did not report its screen size. Update Aedux on the phone and retry.',
+            'The phone did not report its screen size. Update Aedux on the phone and retry.',
             409,
           );
         }
@@ -221,37 +232,17 @@ class HostSessions {
         id,
         owner,
         device,
-        mode,
         offer,
         transport,
         relay,
-        mirrorSource,
-        resolution,
         requestedSize,
         extendQuality,
+        isAuthorized,
         refreshTiers(report is Map ? report['refreshRates'] : null),
       );
     }
 
     if (!ownsSession) {
-      final reservation = _usbReservation;
-      final attempt = _attempt;
-      if (path == '/session/end' &&
-          attempt != null &&
-          attempt.owner == owner &&
-          attempt.transport == transport &&
-          sameSecret(attempt.id, id)) {
-        attempt.cancelled = true;
-        return {};
-      }
-      if (path == '/session/end' &&
-          transport == LinkTransport.usb &&
-          reservation != null &&
-          reservation.owner == owner &&
-          sameSecret(reservation.id, id)) {
-        await _discardReservation();
-        return {};
-      }
       throw const LinkException('The desktop session has ended.', 410);
     }
     if (path == '/session/keepalive') {
@@ -269,14 +260,12 @@ class HostSessions {
     String id,
     String owner,
     String device,
-    DisplayMode mode,
     String offer,
     LinkTransport transport,
     UsbRelayLease? relay,
-    String? mirrorSource,
-    StreamResolution resolution,
     DisplaySize? requestedSize,
-    StreamResolution? extendQuality,
+    StreamResolution extendQuality,
+    bool Function() isAuthorized,
     List<int> refreshRates,
   ) async {
     final attempt = _attempt = _SessionAttempt(id, owner, transport);
@@ -288,39 +277,29 @@ class HostSessions {
     var attached = false;
     void requireCurrent() {
       if (attempt.cancelled ||
-          !_isPaired(owner) ||
+          !isAuthorized() ||
           !identical(_session, existing)) {
         throw const LinkException('The desktop session was closed.', 410);
       }
     }
 
     try {
-      if (mode == DisplayMode.extend &&
-          existing == null &&
-          !await capture.canExtend()) {
-        throw const LinkException(
-          'Extend is unavailable on this computer. Try Mirror.',
-          409,
-        );
-      }
       requireCurrent();
-      if (existing == null && mode == DisplayMode.extend) {
-        final quality = extendQuality ?? StreamResolution.native;
+      if (existing == null) {
         final size = requestedSize!;
-        desktop = await capture.start(
-          DisplayMode.extend,
-          null,
-          extendSize: size,
-          refreshRates: refreshRates,
-          resolution: quality,
-        );
-        extendDisplay = ExtendDisplay(size, videoLines: quality.lines);
-      } else if (existing == null) {
-        desktop = await capture.start(
-          mode,
-          mirrorSource,
-          resolution: resolution,
-        );
+        try {
+          desktop = await capture.start(
+            extendSize: size,
+            refreshRates: refreshRates,
+            resolution: extendQuality,
+          );
+        } on LinkException catch (failure) {
+          if (isAuthorized() && !attempt.cancelled) {
+            _reportError(failure.message);
+          }
+          rethrow;
+        }
+        extendDisplay = ExtendDisplay(size, videoLines: extendQuality.lines);
       }
       final source = existing?.desktop ?? desktop!;
       requireCurrent();
@@ -352,7 +331,6 @@ class HostSessions {
         id,
         owner,
         device,
-        mode,
         transport,
         relay,
         source,
@@ -360,7 +338,7 @@ class HostSessions {
         peer,
         DateTime.now().add(leaseDuration),
       );
-      if (existing == null && mode == DisplayMode.extend) {
+      if (existing == null) {
         source.dimensions?.addListener(_notify);
       }
       attached = true;
@@ -439,7 +417,6 @@ class _HostSession {
     this.id,
     this.owner,
     this.name,
-    this.mode,
     this.transport,
     this.relay,
     this.desktop,
@@ -451,7 +428,6 @@ class _HostSession {
   final String id;
   final String owner;
   final String name;
-  final DisplayMode mode;
   final LinkTransport transport;
   final UsbRelayLease? relay;
   final CapturedDesktop desktop;

@@ -7,13 +7,12 @@ import '../platform/desktop_capture.dart';
 import '../platform/usb_tether.dart';
 import 'display_size.dart';
 import 'local_link.dart';
-import 'host_pairing.dart';
+import 'host_connections.dart';
 import 'host_requests.dart';
 import 'host_sessions.dart';
 
-export 'host_pairing.dart' show PairRequest;
+export 'host_connections.dart' show ConnectionPrompt;
 
-const _hostSettings = 'host-settings';
 const _extendQualitySettings = 'extend-video';
 
 class HostService extends ChangeNotifier {
@@ -24,7 +23,9 @@ class HostService extends ChangeNotifier {
     this.name, {
     this.leaseDuration = leaseWindow,
     UsbTether? usb,
-  }) : usb = usb ?? UsbTether();
+    DateTime Function()? now,
+  }) : usb = usb ?? UsbTether(),
+       _now = now ?? DateTime.now;
 
   final LocalStore store;
   final HostIdentity identity;
@@ -32,48 +33,32 @@ class HostService extends ChangeNotifier {
   final String name;
   final Duration leaseDuration;
   final UsbTether usb;
-  late final _pairing = HostPairing(store, identity, name, _notify, _setError);
+  final DateTime Function() _now;
+  late final _connections = HostConnections(identity.pin, name, _now, _notify);
   late final _sessions = HostSessions(
     capture,
     usb,
     leaseDuration,
-    _pairing.paired.containsKey,
     _notify,
     _setError,
   );
   late final _requests = HostRequests(
-    _pairing,
-    () => _expire(pruneCompleted: false),
-    _capabilities,
-    (path, data, owner, device, transport) => _sessions.dispatch(
-      path,
-      data,
-      owner,
-      device,
-      transport,
-      mirrorSource,
-      _resolution,
-      supportsExtendQuality ? _extendQuality : null,
-    ),
+    _connections,
+    _expire,
+    _requireAvailable,
+    _sessions.cancelPending,
+    _dispatchSession,
   );
+
   List<String> addresses = [];
-  List<DesktopScreen> displays = [];
-  String? mirrorSource;
   bool canExtend = false;
   String? error;
-  String? pairedDeviceError;
   HttpServer? _server;
   HttpServer? _usbServer;
   bool _refreshingUsb = false;
   RawDatagramSocket? _discovery;
   Timer? _timer;
   bool _closed = false;
-  StreamResolution _resolution = StreamResolution.p1080;
-  StreamResolution _savedResolution = StreamResolution.p1080;
-  bool _updatingResolution = false;
-  bool _resolutionUnsaved = false;
-  String? _resolutionError;
-
   StreamResolution _extendQuality = StreamResolution.p1080;
   StreamResolution _savedExtendQuality = StreamResolution.p1080;
   bool _updatingExtendQuality = false;
@@ -89,11 +74,11 @@ class HostService extends ChangeNotifier {
 
   ExtendDisplay? get activeExtendDisplay => _sessions.activeExtendDisplay;
 
-  Map<String, String> get paired => _pairing.paired;
-  PairRequest? get pairing => _pairing.pairing;
-  String? get code => _pairing.code;
+  ConnectionPrompt? get connectionPrompt => _connections.prompt;
+  String? get connectionMessage => _connections.message;
+  bool get connectionPending => _connections.pending;
+  LinkTransport? get inviteTransport => _connections.inviteTransport;
   String? get connectedDevice => _sessions.connectedDevice;
-  DisplayMode? get activeMode => _sessions.activeMode;
   LinkTransport get activeTransport => _sessions.activeTransport;
 
   @visibleForTesting
@@ -101,27 +86,9 @@ class HostService extends ChangeNotifier {
   bool get busy => _sessions.busy;
   bool get listening => _server != null;
   int? get localPort => _server?.port;
-  StreamResolution get resolution => _resolution;
-  StreamResolution get savedResolution => _savedResolution;
-  bool get updatingResolution => _updatingResolution;
-  bool get resolutionUnsaved => _resolutionUnsaved;
-  String? get resolutionError => _resolutionError;
-
   Future<void> start({bool loopbackOnly = false}) async {
     if (_closed) return;
     try {
-      await _pairing.loadDevices();
-      try {
-        final settings = await store.read(_hostSettings);
-        _resolution = StreamResolution.fromStored(settings['resolution']);
-      } on FormatException {
-        _resolution = StreamResolution.p1080;
-      } on TypeError {
-        _resolution = StreamResolution.p1080;
-      } on FileSystemException {
-        _resolution = StreamResolution.p1080;
-      }
-      _savedResolution = _resolution;
       if (supportsExtendQuality) {
         try {
           final settings = await store.read(_extendQualitySettings);
@@ -189,7 +156,7 @@ class HostService extends ChangeNotifier {
         }
         if (_closed) _discovery?.close();
       } on SocketException {
-        error = 'Discovery is unavailable. Pair using the QR or manual code.';
+        error = 'Discovery is unavailable. Use the connection QR.';
       }
     } catch (_) {
       error = 'Could not start the local host. Check Wi-Fi and reopen Aedux.';
@@ -208,7 +175,6 @@ class HostService extends ChangeNotifier {
         !listening ||
         busy ||
         !supportsExtendQuality ||
-        !StreamResolution.extendPresets.contains(quality) ||
         _updatingExtendQuality ||
         (quality == _extendQuality && !_extendQualityUnsaved)) {
       return;
@@ -219,7 +185,7 @@ class HostService extends ChangeNotifier {
     _extendQualityError = null;
     _notify();
     try {
-      if (activeMode == DisplayMode.extend && quality != _extendQuality) {
+      if (connectedDevice != null && quality != _extendQuality) {
         try {
           if (!await _sessions.applyExtendQuality(quality) || _closed) return;
         } catch (_) {
@@ -246,81 +212,22 @@ class HostService extends ChangeNotifier {
     }
   }
 
-  Future<void> selectResolution(StreamResolution resolution) async {
-    if (_closed ||
-        !listening ||
-        busy ||
-        activeMode == DisplayMode.extend ||
-        !StreamResolution.mirrorPresets.contains(resolution) ||
-        _updatingResolution ||
-        (resolution == _resolution && !_resolutionUnsaved)) {
-      return;
-    }
-
-    final desktop = _sessions.desktop;
-    _updatingResolution = true;
-    _resolutionError = null;
-    _notify();
-    try {
-      if (desktop != null && resolution != _resolution) {
-        try {
-          await desktop.setResolution(resolution);
-        } catch (_) {
-          if (identical(_sessions.desktop, desktop)) {
-            _resolutionError = 'Could not change the stream resolution.';
-          }
-          return;
-        }
-        if (_closed || !identical(_sessions.desktop, desktop)) return;
-      }
-      _resolution = resolution;
-      try {
-        await store.write(_hostSettings, {'resolution': resolution.lines});
-        _savedResolution = resolution;
-        _resolutionUnsaved = false;
-      } catch (_) {
-        _resolutionUnsaved = true;
-        _resolutionError = 'Could not save the stream resolution on this host.';
-      }
-    } finally {
-      _updatingResolution = false;
-      _notify();
-    }
-  }
-
-  Future<void> refreshDisplays() async {
-    try {
-      if (!await capture.requestScreenAccess()) {
-        error = 'Allow screen recording in Privacy & Security, then try again.';
-      } else {
-        displays = await capture.screens();
-        error = null;
-      }
-      canExtend = await capture.canExtend();
-      addresses = await LocalDiscovery.addresses();
-    } on LinkException catch (failure) {
-      error = failure.message;
-    } catch (failure, stack) {
-      error = 'Could not refresh the desktop displays.';
-      if (kDebugMode) {
-        debugPrint('Display refresh failed (${failure.runtimeType}).');
-        debugPrintStack(stackTrace: stack);
-      }
-    }
+  Future<void> refreshExtendSupport() async {
+    canExtend = await capture.canExtend();
     _notify();
   }
 
-  void selectMirrorSource(String? id) {
-    mirrorSource = id;
-    _notify();
-  }
+  String get extendUnavailable => Platform.isWindows
+      ? 'Extend is unavailable. Install or update the Aedux virtual display driver.'
+      : 'This Mac cannot create an Aedux virtual display.';
 
   Future<void> refreshUsbAdapters({String? selection}) async {
     final backend = _usbServer;
     if (_closed ||
         backend == null ||
         (selection == null && _refreshingUsb) ||
-        (selection != null && (busy || _sessions.ownsResources))) {
+        (selection != null &&
+            (busy || _sessions.ownsResources || connectionPending))) {
       return;
     }
     final prior = usb.address;
@@ -351,69 +258,124 @@ class HostService extends ChangeNotifier {
     });
   }
 
-  Future<void> newCode({LinkTransport transport = LinkTransport.lan}) async {
+  Future<List<String>> _connectionAddresses() async {
     final bound = _server?.address;
-    addresses = bound != null && bound.isLoopback
+    return bound != null && bound.isLoopback
         ? [bound.address]
-        : await LocalDiscovery.addresses();
-    if (_closed) return;
+        : LocalDiscovery.addresses();
+  }
+
+  Future<void> showConnectionQr(LinkTransport transport) async {
+    final List<String> refreshed;
+    try {
+      refreshed = await _connectionAddresses();
+    } on SocketException {
+      _setError('Could not read the computer’s network address.');
+      _notify();
+      return;
+    }
+    if (_closed || connectionPending || busy || connectedDevice != null) return;
+    addresses = refreshed;
     if (transport == LinkTransport.usb && usb.address == null) {
       error = 'Select a connected USB tether adapter first.';
     } else if (transport == LinkTransport.lan && addresses.isEmpty) {
-      error = 'Connect the computer to Wi-Fi or the local network first.';
+      error = 'Connect the computer to the local network first.';
     } else {
-      _pairing.issue(transport);
       error = null;
+      _connections.issue(transport);
     }
     _notify();
   }
 
-  PairInvite? invite(
-    String? address, {
-    LinkTransport transport = LinkTransport.lan,
-  }) => _pairing.invite(address, transport: transport);
+  ConnectionInvite? invite(String? address, LinkTransport transport) =>
+      _connections.invite(address, transport);
 
-  Future<void> approve(bool approved) => _pairing.approve(approved);
+  void closeConnectionQr(LinkTransport transport) =>
+      _connections.closeInvite(transport);
 
-  Future<void> forget(String hash) async {
-    final name = paired.remove(hash);
-    try {
-      await _pairing.saveDevices();
-    } catch (_) {
-      if (name != null) paired[hash] = name;
-      pairedDeviceError = 'Could not remove this phone.';
-      _notify();
-      return;
+  Future<void> decideConnection(ConnectionPrompt prompt, bool approved) async {
+    if (connectionPrompt != prompt) return;
+    if (approved && prompt.generateQr) {
+      try {
+        final refreshed = await _connectionAddresses();
+        if (_closed || connectionPrompt != prompt) return;
+        if (refreshed.isEmpty) {
+          _setError('Connect the computer to the local network first.');
+          _notify();
+          return;
+        }
+        addresses = refreshed;
+      } on SocketException {
+        _setError('Could not read the computer’s network address.');
+        _notify();
+        return;
+      }
     }
-    try {
-      await _sessions.revoke(hash);
-      pairedDeviceError = null;
-    } catch (_) {
-      pairedDeviceError = 'Phone removed. Could not cleanly close its session.';
-    }
-    _notify();
+    error = null;
+    _connections.decide(prompt, approved);
   }
 
   Future<void> endSession() => _sessions.endSession();
 
-  void _expire({bool pruneCompleted = true}) {
-    final now = DateTime.now();
-    _pairing.expire(now, pruneCompleted: pruneCompleted);
-    _sessions.expire(now);
+  void _expire() {
+    _connections.expire();
+    _sessions.expire(DateTime.now());
   }
 
-  Future<Json> _capabilities() async {
-    final supported = await capture.canExtend();
-    canExtend = supported;
-    _notify();
-    return {'extend': supported};
+  Future<void> _requireAvailable(LinkTransport transport) async {
+    if (!canExtend) await refreshExtendSupport();
+    if (_closed || busy || _sessions.ownsResources) {
+      throw const LinkException('Another desktop session is active.', 409);
+    }
+    if (!canExtend) throw LinkException(extendUnavailable, 409);
+    if (transport == LinkTransport.usb && usb.address == null) {
+      throw const LinkException('Reconnect the USB tether and try again.', 503);
+    }
+  }
+
+  Future<Json> _dispatchSession(
+    String path,
+    Json data,
+    String owner,
+    LinkTransport transport,
+  ) async {
+    final id = field(data, 'session', maxLength: 64);
+    String? authorizedName() =>
+        _sessions.nameFor(id, owner, transport) ??
+        _connections.authorize(id, owner, transport);
+    final device = authorizedName();
+    if (device == null) {
+      throw const LinkException(
+        'This Extend connection is no longer approved.',
+        401,
+      );
+    }
+    if (path == '/session/end' &&
+        _connections.authorize(id, owner, transport) != null) {
+      _connections.complete(id, owner, transport);
+      await _sessions.cancelPending(id, owner, transport);
+      return {};
+    }
+    final result = await _sessions.dispatch(
+      path,
+      data,
+      owner,
+      device,
+      transport,
+      supportsExtendQuality ? _extendQuality : StreamResolution.native,
+      () => authorizedName() != null,
+    );
+    if (path == '/session/start') {
+      _connections.complete(id, owner, transport);
+    }
+    return result;
   }
 
   Future<void> shutdown() async {
     _closed = true;
     _timer?.cancel();
     _discovery?.close();
-    _pairing.cancelPending();
+    _connections.clear();
     await Future.wait([
       if (_server case final server?) server.close(force: true),
       if (_usbServer case final server?) server.close(force: true),
