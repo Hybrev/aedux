@@ -160,7 +160,9 @@ class _ReceiverPageState extends State<ReceiverPage> {
                 key: ValueKey(host.host.pin),
                 name: host.name,
                 icon: Icons.desktop_windows_outlined,
-                detail: host.host.address,
+                detail: host.extendReady == false
+                    ? 'Extend needs setup on the PC.'
+                    : host.host.address,
                 onTap: () => receiver.requestNearby(host),
               ),
           ],

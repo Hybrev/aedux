@@ -52,6 +52,9 @@ class HostService extends ChangeNotifier {
 
   List<String> addresses = [];
   bool canExtend = false;
+  WindowsExtendStatus windowsExtendStatus = WindowsExtendStatus.unavailable;
+  bool settingUpExtend = false;
+  String? extendSetupMessage;
   String? error;
   HttpServer? _server;
   HttpServer? _usbServer;
@@ -66,6 +69,7 @@ class HostService extends ChangeNotifier {
   String? _extendQualityError;
 
   bool get supportsExtendQuality => capture.supportsExtendQuality;
+  bool get supportsWindowsExtendSetup => capture.supportsWindowsExtendSetup;
   StreamResolution get extendQuality => _extendQuality;
   StreamResolution get savedExtendQuality => _savedExtendQuality;
   bool get updatingExtendQuality => _updatingExtendQuality;
@@ -109,7 +113,7 @@ class HostService extends ChangeNotifier {
       addresses = loopbackOnly
           ? [InternetAddress.loopbackIPv4.address]
           : await LocalDiscovery.addresses();
-      canExtend = await capture.canExtend();
+      await refreshExtendSupport();
       final server = await HttpServer.bindSecure(
         loopbackOnly ? InternetAddress.loopbackIPv4 : InternetAddress.anyIPv4,
         loopbackOnly ? 0 : linkPort,
@@ -152,7 +156,11 @@ class HostService extends ChangeNotifier {
       try {
         if (!loopbackOnly) {
           unawaited(refreshUsbAdapters());
-          _discovery = await LocalDiscovery.advertise(name, identity.pin);
+          _discovery = await LocalDiscovery.advertise(
+            name,
+            identity.pin,
+            extendReady: supportsWindowsExtendSetup ? () => canExtend : null,
+          );
         }
         if (_closed) _discovery?.close();
       } on SocketException {
@@ -213,13 +221,65 @@ class HostService extends ChangeNotifier {
   }
 
   Future<void> refreshExtendSupport() async {
-    canExtend = await capture.canExtend();
+    if (_closed) return;
+    final status = supportsWindowsExtendSetup
+        ? await capture.windowsExtendStatus()
+        : null;
+    final available = status == null
+        ? await capture.canExtend()
+        : status == WindowsExtendStatus.ready;
+    if (_closed ||
+        (canExtend == available &&
+            (status == null || status == windowsExtendStatus))) {
+      return;
+    }
+    canExtend = available;
+    if (status != null) windowsExtendStatus = status;
+    if (available) extendSetupMessage = null;
     _notify();
   }
 
-  String get extendUnavailable => Platform.isWindows
-      ? 'Extend is unavailable. Install or update the Aedux virtual display driver.'
-      : 'This Mac cannot create an Aedux virtual display.';
+  Future<void> setupExtend() async {
+    if (_closed ||
+        !supportsWindowsExtendSetup ||
+        settingUpExtend ||
+        busy ||
+        _sessions.ownsResources ||
+        windowsExtendStatus != WindowsExtendStatus.setupRequired) {
+      return;
+    }
+    settingUpExtend = true;
+    extendSetupMessage = null;
+    _notify();
+    try {
+      final result = await capture.setupWindowsExtend();
+      await refreshExtendSupport();
+      if (result == ExtendSetupResult.cancelled) {
+        extendSetupMessage = 'Extend setup was canceled.';
+      } else if (result == ExtendSetupResult.installed && !canExtend) {
+        extendSetupMessage = 'Windows could not start the display driver. Try setting up Extend again.';
+      }
+    } on LinkException catch (failure) {
+      await refreshExtendSupport();
+      extendSetupMessage = failure.message;
+    } catch (_) {
+      await refreshExtendSupport();
+      extendSetupMessage = 'Could not set up Extend. Try again.';
+    } finally {
+      settingUpExtend = false;
+      _notify();
+    }
+  }
+
+  String get extendUnavailable => !supportsWindowsExtendSetup
+      ? 'This Mac cannot create an Aedux virtual display.'
+      : switch (windowsExtendStatus) {
+          WindowsExtendStatus.setupRequired =>
+            'Open Aedux on the PC and choose Set up Extend.',
+          WindowsExtendStatus.restartRequired =>
+            'Restart the PC to finish setting up Extend.',
+          _ => 'Extend is unavailable on this PC.',
+        };
 
   Future<void> refreshUsbAdapters({String? selection}) async {
     final backend = _usbServer;
@@ -323,7 +383,7 @@ class HostService extends ChangeNotifier {
   }
 
   Future<void> _requireAvailable(LinkTransport transport) async {
-    if (!canExtend) await refreshExtendSupport();
+    if (supportsWindowsExtendSetup || !canExtend) await refreshExtendSupport();
     if (_closed || busy || _sessions.ownsResources) {
       throw const LinkException('Another desktop session is active.', 409);
     }
@@ -355,6 +415,14 @@ class HostService extends ChangeNotifier {
       _connections.complete(id, owner, transport);
       await _sessions.cancelPending(id, owner, transport);
       return {};
+    }
+    if (supportsWindowsExtendSetup &&
+        path == '/session/start' &&
+        data['mode'] == 'extend' &&
+        data['resume'] != true &&
+        _connections.authorize(id, owner, transport) != null) {
+      await refreshExtendSupport();
+      if (!canExtend) throw LinkException(extendUnavailable, 409);
     }
     final result = await _sessions.dispatch(
       path,

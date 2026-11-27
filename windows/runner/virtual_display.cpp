@@ -4,6 +4,7 @@
 #include <setupapi.h>
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 #include "../virtual_display_driver/AevroDisplayIo.h"
@@ -38,18 +39,56 @@ DriverInterface ReadDeviceInterface(HDEVINFO devices,
   return {detail->DevicePath, instance_id};
 }
 
-DriverInterface FindDriver() {
+struct DriverConnection {
+  HANDLE handle = INVALID_HANDLE_VALUE;
+  std::wstring instance_id;
+  VirtualDisplay::CreateResult failure = VirtualDisplay::CreateResult::kDriverMissing;
+};
+
+DriverConnection OpenSizedDriver() {
   const HDEVINFO devices = SetupDiGetClassDevsW(
       &kAeduxDisplayInterface, nullptr, nullptr, DIGCF_DEVICEINTERFACE | DIGCF_PRESENT);
-  if (devices == INVALID_HANDLE_VALUE) return {};
+  using CreateResult = VirtualDisplay::CreateResult;
+  if (devices == INVALID_HANDLE_VALUE) {
+    return {INVALID_HANDLE_VALUE, {}, CreateResult::kUnavailable};
+  }
   SP_DEVICE_INTERFACE_DATA data = {};
   data.cbSize = sizeof(data);
-  DriverInterface driver;
-  if (SetupDiEnumDeviceInterfaces(devices, nullptr, &kAeduxDisplayInterface, 0, &data)) {
-    driver = ReadDeviceInterface(devices, data);
+  DriverConnection connection;
+  for (DWORD index = 0;
+       SetupDiEnumDeviceInterfaces(devices, nullptr, &kAeduxDisplayInterface, index, &data);
+       ++index) {
+    auto driver = ReadDeviceInterface(devices, data);
+    if (driver.path.empty()) continue;
+    const HANDLE handle = CreateFileW(driver.path.c_str(), GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+      if (connection.failure == CreateResult::kDriverMissing) {
+        connection.failure = CreateResult::kUnavailable;
+      }
+      continue;
+    }
+
+    // Sized-capable drivers reject zero dimensions before attaching a monitor.
+    AeduxDisplayRequest probe{kAeduxDisplayRequestVersion, 0, 0};
+    DWORD returned = 0;
+    const BOOL accepted = DeviceIoControl(handle, kAeduxAttachSizedDisplay,
+        &probe, sizeof(probe), nullptr, 0, &returned, nullptr);
+    const DWORD error = accepted ? ERROR_SUCCESS : GetLastError();
+    if (error == ERROR_INVALID_PARAMETER) {
+      connection = {handle, std::move(driver.instance_id), CreateResult::kCreated};
+      break;
+    }
+    CloseHandle(handle);
+    if (error == ERROR_INVALID_FUNCTION || error == ERROR_NOT_SUPPORTED) {
+      connection.failure = CreateResult::kDriverUpgrade;
+    } else if (connection.failure == CreateResult::kDriverMissing) {
+      connection.failure = CreateResult::kUnavailable;
+    }
   }
   SetupDiDestroyDeviceInfoList(devices);
-  return driver;
+  return connection;
 }
 
 std::wstring InstanceIdForInterface(const wchar_t* path) {
@@ -85,16 +124,18 @@ BOOL CALLBACK FindGdiMonitor(HMONITOR monitor, HDC, LPRECT, LPARAM context) {
 
 VirtualDisplay::~VirtualDisplay() { Remove(); }
 
-bool VirtualDisplay::DriverAvailable() { return !FindDriver().path.empty(); }
+bool VirtualDisplay::DriverAvailable() {
+  const auto connection = OpenSizedDriver();
+  if (connection.handle == INVALID_HANDLE_VALUE) return false;
+  CloseHandle(connection.handle);
+  return true;
+}
 
 VirtualDisplay::CreateResult VirtualDisplay::Create(AeduxFrameSize requested) {
   if (lease_ != INVALID_HANDLE_VALUE) return CreateResult::kBusy;
-  const auto driver = FindDriver();
-  if (driver.path.empty()) return CreateResult::kDriverMissing;
-  lease_ = CreateFileW(driver.path.c_str(), GENERIC_WRITE,
-                       FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-                       FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (lease_ == INVALID_HANDLE_VALUE) return CreateResult::kUnavailable;
+  auto driver = OpenSizedDriver();
+  if (driver.handle == INVALID_HANDLE_VALUE) return driver.failure;
+  lease_ = driver.handle;
   AeduxDisplayRequest request{kAeduxDisplayRequestVersion, requested.width, requested.height};
   DWORD returned = 0;
   if (!DeviceIoControl(lease_, kAeduxAttachSizedDisplay, &request, sizeof(request),
@@ -104,7 +145,7 @@ VirtualDisplay::CreateResult VirtualDisplay::Create(AeduxFrameSize requested) {
     return (error == ERROR_INVALID_FUNCTION || error == ERROR_NOT_SUPPORTED)
         ? CreateResult::kDriverUpgrade : CreateResult::kUnavailable;
   }
-  instance_id_ = driver.instance_id;
+  instance_id_ = std::move(driver.instance_id);
   size_ = requested;
   return CreateResult::kCreated;
 }

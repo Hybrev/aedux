@@ -1,0 +1,6 @@
+#pragma code_page(65001)
+#include "@CMAKE_CURRENT_SOURCE_DIR@/virtual_display_driver/extend_setup_resources.h"
+
+AEDUX_DRIVER_INF_RESOURCE RCDATA "@SIGNED_DRIVER_RESOURCE_DIR@/IddSampleDriver.inf"
+AEDUX_DRIVER_CAT_RESOURCE RCDATA "@SIGNED_DRIVER_RESOURCE_DIR@/IddSampleDriver.cat"
+AEDUX_DRIVER_DLL_RESOURCE RCDATA "@SIGNED_DRIVER_RESOURCE_DIR@/IddSampleDriver.dll"

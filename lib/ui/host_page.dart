@@ -135,14 +135,9 @@ class _HostConnection extends StatelessWidget {
       const ScreenTitle('Connect a display', desktop: true),
       if (!host.listening)
         const StatusText('Starting local host…', icon: Icons.sync)
-      else if (!host.canExtend) ...[
-        StatusPanel(title: host.extendUnavailable, icon: Icons.info_outline),
-        CloudButton(
-          variant: CloudButtonVariant.secondary,
-          onPressed: host.refreshExtendSupport,
-          child: const Text('Check Extend support'),
-        ),
-      ] else if (host.connectionPrompt case final prompt?)
+      else if (!host.canExtend)
+        _ExtendStatus(host)
+      else if (host.connectionPrompt case final prompt?)
         CloudPanel(
           child: HostApproval(
             key: ValueKey((prompt.id, prompt.generateQr)),
@@ -170,6 +165,51 @@ class _HostConnection extends StatelessWidget {
       ],
     ],
   );
+}
+
+class _ExtendStatus extends StatelessWidget {
+  const _ExtendStatus(this.host);
+
+  final HostService host;
+
+  @override
+  Widget build(BuildContext context) {
+    final status = host.windowsExtendStatus;
+    final settingUp = host.settingUpExtend;
+    final canSetUp = status == WindowsExtendStatus.setupRequired;
+    return StatusPanel(
+      title: settingUp
+          ? 'Setting up Extend…'
+          : canSetUp
+          ? 'Set up your second display'
+          : host.extendUnavailable,
+      icon: settingUp ? Icons.sync : Icons.info_outline,
+      detail: settingUp
+          ? 'Approve the Windows prompt to install the display driver.'
+          : canSetUp
+          ? 'Windows needs the Aedux display driver to use your phone as a second monitor.'
+          : null,
+      action: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 8,
+        children: [
+          if (host.extendSetupMessage case final message?)
+            StatusText(message, icon: Icons.info_outline),
+          if (canSetUp)
+            CloudButton(
+              onPressed: settingUp || host.busy ? null : host.setupExtend,
+              child: const Text('Set up Extend'),
+            )
+          else
+            CloudButton(
+              variant: CloudButtonVariant.secondary,
+              onPressed: settingUp ? null : host.refreshExtendSupport,
+              child: const Text('Check Extend support'),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 class _HostSettings extends StatelessWidget {

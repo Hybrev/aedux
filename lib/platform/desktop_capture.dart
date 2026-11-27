@@ -21,8 +21,46 @@ enum StreamResolution {
   final int lines;
 }
 
+enum WindowsExtendStatus { ready, setupRequired, restartRequired, unavailable }
+
+enum ExtendSetupResult { installed, cancelled, restartRequired }
+
 class DesktopCapture {
   bool get supportsExtendQuality => Platform.isMacOS;
+  bool get supportsWindowsExtendSetup => Platform.isWindows;
+
+  Future<WindowsExtendStatus> windowsExtendStatus() async {
+    try {
+      final status = await _channel.invokeMethod<String>('windowsExtendStatus');
+      return switch (status) {
+        'ready' => WindowsExtendStatus.ready,
+        'setupRequired' => WindowsExtendStatus.setupRequired,
+        'restartRequired' => WindowsExtendStatus.restartRequired,
+        _ => WindowsExtendStatus.unavailable,
+      };
+    } on PlatformException {
+      return WindowsExtendStatus.unavailable;
+    } on MissingPluginException {
+      return WindowsExtendStatus.unavailable;
+    }
+  }
+
+  Future<ExtendSetupResult> setupWindowsExtend() async {
+    try {
+      return switch (await _channel.invokeMethod<String>(
+        'setupWindowsExtend',
+      )) {
+        'installed' => ExtendSetupResult.installed,
+        'cancelled' => ExtendSetupResult.cancelled,
+        'restartRequired' => ExtendSetupResult.restartRequired,
+        _ => throw const LinkException('Could not set up Extend. Try again.'),
+      };
+    } on PlatformException catch (failure) {
+      throw LinkException(
+        failure.message ?? 'Could not set up Extend. Try again.',
+      );
+    }
+  }
 
   Future<bool> canExtend() async {
     try {

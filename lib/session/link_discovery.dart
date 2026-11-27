@@ -6,9 +6,10 @@ import 'link_protocol.dart';
 const _probe = 'aedux-discover/2';
 
 class DiscoveredHost {
-  const DiscoveredHost(this.host, this.name);
+  const DiscoveredHost(this.host, this.name, {this.extendReady});
   final HostAddress host;
   final String name;
+  final bool? extendReady;
 }
 
 class LocalDiscovery {
@@ -22,21 +23,37 @@ class LocalDiscovery {
     }.toList();
   }
 
-  static Future<RawDatagramSocket> advertise(String name, String pin) async {
+  static Future<RawDatagramSocket> advertise(
+    String name,
+    String pin, {
+    bool Function()? extendReady,
+  }) async {
     final socket = await RawDatagramSocket.bind(
       InternetAddress.anyIPv4,
       discoveryPort,
       reuseAddress: false,
     );
-    final reply = utf8.encode(
-      jsonEncode({'service': _probe, 'name': name, 'pin': pin}),
+    List<int> encodeReply(bool? ready) => utf8.encode(
+      jsonEncode({
+        'service': _probe,
+        'name': name,
+        'pin': pin,
+        'extendReady': ?ready,
+      }),
     );
+    var lastReady = extendReady?.call();
+    var reply = encodeReply(lastReady);
     socket.listen((event) {
       if (event != RawSocketEvent.read) return;
       final packet = socket.receive();
       if (packet != null &&
           packet.data.length == _probe.length &&
           ascii.decode(packet.data, allowInvalid: true) == _probe) {
+        final ready = extendReady?.call();
+        if (ready != lastReady) {
+          lastReady = ready;
+          reply = encodeReply(ready);
+        }
         socket.send(reply, packet.address, packet.port);
       }
     }, onError: (Object error) => socket.close());
@@ -61,6 +78,9 @@ class LocalDiscovery {
           hosts[pin] = DiscoveredHost(
             host,
             field(message, 'name', maxLength: 80),
+            extendReady: message['extendReady'] is bool
+                ? message['extendReady'] as bool
+                : null,
           );
         } on FormatException {
           // Other UDP services may respond on this port.

@@ -104,6 +104,32 @@ class ResolutionTestHost extends HostService {
   }
 }
 
+class _WindowsSetupHost extends ResolutionTestHost {
+  _WindowsSetupHost(super.store, super.identity) {
+    active = false;
+    canExtend = false;
+    windowsExtendStatus = WindowsExtendStatus.setupRequired;
+  }
+
+  @override
+  bool get supportsWindowsExtendSetup => true;
+
+  @override
+  bool get supportsExtendQuality => false;
+
+  final finishSetup = Completer<void>();
+
+  @override
+  Future<void> setupExtend() async {
+    settingUpExtend = true;
+    update();
+    await finishSetup.future;
+    settingUpExtend = false;
+    windowsExtendStatus = WindowsExtendStatus.restartRequired;
+    update();
+  }
+}
+
 class _Client extends Fake implements LocalClient {
   final calls = <(String, Json)>[];
   String next = 'waiting';
@@ -153,6 +179,59 @@ class _Session extends ReceiverSession {
 }
 
 void main() {
+  testWidgets('Windows Extend setup and restart guidance fit at 200% text', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(400, 650);
+    addTearDown(tester.view.reset);
+    final store = LocalStore(Directory.systemTemp);
+    final identity = (await tester.runAsync(() async {
+      final directory = await Directory.systemTemp.createTemp('aedux-widget-');
+      try {
+        return await HostIdentity.load(LocalStore(directory));
+      } finally {
+        await directory.delete(recursive: true);
+      }
+    }))!;
+    final host = _WindowsSetupHost(store, identity);
+    addTearDown(host.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: aeduxTheme(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: HostPage(host),
+      ),
+    );
+
+    final setup = find.widgetWithText(CloudButton, 'Set up Extend');
+    await tester.ensureVisible(setup);
+    await _focusControl(tester, setup);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('Setting up Extend…'), findsOneWidget);
+    expect(tester.widget<CloudButton>(setup).onPressed, isNull);
+
+    host.finishSetup.complete();
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Restart the PC to finish setting up Extend.'),
+      findsOneWidget,
+    );
+    expect(find.text('Show connection QR'), findsNothing);
+
+    host.windowsExtendStatus = WindowsExtendStatus.ready;
+    host.canExtend = true;
+    host.update();
+    await tester.pumpAndSettle();
+    expect(find.text('Show connection QR'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   test('App text roles use the bundled IBM Plex Sans weights', () {
     final theme = aeduxTheme();
     final text = theme.textTheme;

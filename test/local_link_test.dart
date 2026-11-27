@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:aedux/platform/desktop_capture.dart';
@@ -41,6 +42,30 @@ class TestCapture extends DesktopCapture {
 
   @override
   Future<bool> canExtend() async => true;
+}
+
+class _WindowsCapture extends TestCapture {
+  WindowsExtendStatus status = WindowsExtendStatus.setupRequired;
+  WindowsExtendStatus nextStatus = WindowsExtendStatus.setupRequired;
+  ExtendSetupResult setupResult = ExtendSetupResult.installed;
+  Completer<void>? finishSetup;
+  LinkException? setupFailure;
+  int setupCalls = 0;
+
+  @override
+  bool get supportsWindowsExtendSetup => true;
+
+  @override
+  Future<WindowsExtendStatus> windowsExtendStatus() async => status;
+
+  @override
+  Future<ExtendSetupResult> setupWindowsExtend() async {
+    setupCalls++;
+    await finishSetup?.future;
+    if (setupFailure case final failure?) throw failure;
+    status = nextStatus;
+    return setupResult;
+  }
 }
 
 class TestDesktop implements CapturedDesktop {
@@ -162,6 +187,168 @@ Future<String> _approve(
 }
 
 void main() {
+  test('Discovery advertises updated Windows Extend readiness', () async {
+    var ready = false;
+    final server = await LocalDiscovery.advertise(
+      'PC',
+      'a' * 64,
+      extendReady: () => ready,
+    );
+    addTearDown(server.close);
+    final address = InternetAddress.loopbackIPv4;
+    final probe = await RawDatagramSocket.bind(address, 0);
+    addTearDown(probe.close);
+    final reads = StreamIterator(
+      probe.where((event) => event == RawSocketEvent.read),
+    );
+    addTearDown(reads.cancel);
+
+    Future<Json> probeHost() async {
+      probe.send(ascii.encode('aedux-discover/2'), address, server.port);
+      expect(
+        await reads.moveNext().timeout(const Duration(seconds: 2)),
+        isTrue,
+      );
+      return jsonDecode(utf8.decode(probe.receive()!.data)) as Json;
+    }
+
+    expect((await probeHost())['extendReady'], isFalse);
+    ready = true;
+    expect((await probeHost())['extendReady'], isTrue);
+  });
+
+  test('Windows checks the driver after setup and after a restart', () async {
+    final directory = await Directory.systemTemp.createTemp('aedux-setup-');
+    addTearDown(() => directory.delete(recursive: true));
+    final store = LocalStore(directory);
+    final identity = await HostIdentity.load(store);
+    final capture = _WindowsCapture();
+    final host = HostService(store, identity, capture, 'PC');
+    addTearDown(() async {
+      await host.shutdown();
+      host.dispose();
+    });
+    await host.start(loopbackOnly: true);
+    final phone = LocalClient(
+      HostAddress('127.0.0.1', identity.pin),
+      port: host.localPort,
+    );
+    addTearDown(phone.close);
+
+    final request = {'session': randomToken(), 'name': 'Phone'};
+    await expectLater(
+      phone.post('/connection/qr', request),
+      throwsA(
+        _status(409)
+            .having((e) => e.message, 'message', contains('Set up Extend')),
+      ),
+    );
+    expect(capture.setupCalls, 0);
+
+    capture.setupResult = ExtendSetupResult.cancelled;
+    final completion = capture.finishSetup = Completer<void>();
+    final firstSetup = host.setupExtend();
+    final duplicateSetup = host.setupExtend();
+    expect(host.settingUpExtend, isTrue);
+    expect(capture.setupCalls, 1);
+    completion.complete();
+    await Future.wait([firstSetup, duplicateSetup]);
+    capture.finishSetup = null;
+    expect(host.settingUpExtend, isFalse);
+    expect(host.extendSetupMessage, contains('canceled'));
+    expect(host.canExtend, isFalse);
+
+    capture.setupFailure = const LinkException('Installation failed.');
+    await host.setupExtend();
+    expect(host.extendSetupMessage, 'Installation failed.');
+    expect(host.canExtend, isFalse);
+
+    capture.setupFailure = null;
+    capture.setupResult = ExtendSetupResult.installed;
+    await host.setupExtend();
+    expect(host.extendSetupMessage, isNotNull);
+    expect(host.canExtend, isFalse);
+
+    capture.setupResult = ExtendSetupResult.restartRequired;
+    capture.nextStatus = WindowsExtendStatus.restartRequired;
+    await host.setupExtend();
+    expect(host.windowsExtendStatus, WindowsExtendStatus.restartRequired);
+    expect(host.canExtend, isFalse);
+    await expectLater(
+      phone.post('/connection/qr', request),
+      throwsA(
+        _status(409).having((e) => e.message, 'message', contains('Restart')),
+      ),
+    );
+
+    capture.status = WindowsExtendStatus.ready;
+    await host.refreshExtendSupport();
+    expect(host.canExtend, isTrue);
+    await phone.post('/connection/qr', request);
+    expect(host.connectionPrompt?.generateQr, isTrue);
+    expect(capture.setupCalls, 4);
+    expect(capture.starts, 0);
+  });
+
+  test(
+    'Windows rejects an approved Extend start when the driver disappears',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('aedux-stale-');
+      addTearDown(() => directory.delete(recursive: true));
+      final store = LocalStore(directory);
+      final identity = await HostIdentity.load(store);
+      final capture = _WindowsCapture()..status = WindowsExtendStatus.ready;
+      final host = HostService(store, identity, capture, 'PC');
+      addTearDown(() async {
+        await host.shutdown();
+        host.dispose();
+      });
+      await host.start(loopbackOnly: true);
+      final phone = LocalClient(
+        HostAddress('127.0.0.1', identity.pin),
+        port: host.localPort,
+      );
+      addTearDown(phone.close);
+
+      expect(host.canExtend, isTrue);
+      expect(capture.setupCalls, 0);
+      final id = randomToken();
+      final token = await _approve(host, phone, id);
+      capture.status = WindowsExtendStatus.setupRequired;
+      await expectLater(
+        phone.post('/session/start', {
+          'session': id,
+          'mode': 'extend',
+          'offer': 'offer',
+          'clientDisplay': {'width': 1080, 'height': 2400},
+        }, token: token),
+        throwsA(
+          _status(409)
+              .having((e) => e.message, 'message', contains('Set up Extend')),
+        ),
+      );
+      expect(host.canExtend, isFalse);
+      expect(capture.starts, 0);
+      await phone.post('/session/end', {'session': id}, token: token);
+
+      capture.setupResult = ExtendSetupResult.installed;
+      capture.nextStatus = WindowsExtendStatus.ready;
+      await host.setupExtend();
+      expect(host.canExtend, isTrue);
+      expect(host.extendSetupMessage, isNull);
+      final next = randomToken();
+      final nextToken = await _approve(host, phone, next);
+      final result = await phone.post('/session/start', {
+        'session': next,
+        'mode': 'extend',
+        'offer': 'offer',
+        'clientDisplay': {'width': 1080, 'height': 2400},
+      }, token: nextToken);
+      expect(result['appliedDisplay'], {'width': 1080, 'height': 2400});
+      expect(capture.starts, 1);
+    },
+  );
+
   test('Extend fits small, large, and extreme viewports to monitor limits', () {
     for (final (width, height, fitted) in [
       (1179, 2556, '1179 × 2556'),

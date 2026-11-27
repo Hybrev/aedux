@@ -6,7 +6,7 @@ Use your Android phone as a second display for your Windows or Mac computer. Aed
 
 | Device or connection | Requirements |
 | --- | --- |
-| Computer | Windows 11 with the Aedux virtual display driver, or macOS 13 or later with Screen Recording permission. |
+| Computer | Windows 11 on an x64 PC, or macOS 13 or later with Screen Recording permission. |
 | Phone | An Android phone with Aedux installed and camera permission to scan connection codes. iPhone and iPad are not currently enabled in the app. |
 | Wi-Fi | Both devices on the same local network, with device-to-device connections allowed. Guest or managed networks may block this. |
 | USB (optional) | A data-capable USB cable and Android USB tethering. On a Mac, the phone must appear as an active USB network adapter. |
@@ -21,18 +21,12 @@ Packaged apps do not require Flutter, Go, Android Studio, or the Windows Driver 
 
 ### Windows
 
-1. Extract the desktop package into a folder, keeping its bundled files together.
-2. Install the signed Aedux virtual display driver supplied with the package. This requires administrator permission. If your package includes `install_aedux_display.exe` and a `driver` folder, open Command Prompt as administrator, change to the extracted folder, and run:
+1. Double-click the Windows setup file and open **Aedux** from the Start menu. App installation uses your Windows account and requires no administrator permission.
+2. In Aedux, select **Set up Extend** if offered. Approve the Windows administrator prompt to install or update the bundled signed display driver. A compatible driver already installed can be used right away.
+3. If Aedux asks you to restart Windows, restart and reopen the app before connecting your phone.
+4. If Windows Firewall prompts you, allow Aedux on the trusted network you will use. For USB, also allow the bundled Aedux USB relay on the tether network if prompted.
 
-   ```bat
-   install_aedux_display.exe driver\IddSampleDriver.inf
-   ```
-
-3. Restart Windows if the installer requests it. Exit code `3010` means a restart is required.
-4. Open Aedux normally. The app itself does not need administrator permission.
-5. If Windows Firewall prompts you, allow Aedux on the trusted network you will use. For USB, also allow the bundled relay on the tether network if prompted.
-
-Extend requires the driver; installing the app alone is not enough. If the package has no signed driver, obtain one from the build provider before proceeding. An older driver may need updating to support the phone's display size.
+To update, close Aedux and run the new setup file. To remove the app for your account, select **Aedux** in **Settings > Apps > Installed apps**. Windows manages the system-wide display driver separately.
 
 ### macOS
 
@@ -103,10 +97,11 @@ Select **Disconnect** on either device to end the session and remove the virtual
 | The computer does not appear on the phone | Confirm both devices use the same network, select **Search again**, or use the connection QR. Guest networks, VPNs, and firewalls may prevent devices from reaching each other. |
 | Scanning fails | Allow camera access, display a fresh QR, and scan it inside Aedux. |
 | The phone is waiting for approval | Check Aedux on the computer and select **Approve**. If the request expired, begin again. |
-| Extend is unavailable on Windows | Install or update the signed Aedux display driver, restart if requested, then select **Check Extend support**. |
+| Extend needs setup on Windows | Select **Set up Extend** on the PC and approve the administrator prompt. If Aedux asks for a restart, restart Windows and reopen the app. Use the Windows setup file for your release if the installed build lacks driver setup. |
 | Capture fails on a Mac | Check Screen Recording permission, reopen Aedux, and check your build's macOS compatibility information. |
 | USB adapter is missing | Enable USB tethering, try a data cable or another port, then select **Refresh USB**. macOS must recognize the phone as a network adapter. |
 | USB reconnects with a different address | On the phone, use **Update USB address** and enter the address shown by Aedux on the computer. |
+| Wi-Fi or USB connects but no video starts on Windows | Check that Windows Firewall allows Aedux on your trusted connection. For USB, check the Aedux USB relay entry for the tether network as well. |
 | Video stutters | Try a stronger Wi-Fi connection or USB. On macOS, try **Smooth (1080p)** or **Lower bandwidth (720p)**. |
 | Connected, but no window appears on the phone | Check the display arrangement on your computer and drag a window onto the Aedux display. |
 

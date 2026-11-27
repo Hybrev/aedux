@@ -1,35 +1,159 @@
 #include "display_bridge.h"
+#include "extend_setup.h"
 #include "usb_adapters.h"
 
 #include <flutter/standard_method_codec.h>
 
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "../../native/stream_size.h"
 
-DisplayBridge::DisplayBridge(flutter::BinaryMessenger* messenger)
-    : channel_(messenger, "aedux/display",
+namespace {
+constexpr UINT_PTR kDriverSetupTimer = 0xAED0;
+constexpr UINT kDriverSetupPollMillis = 200;
+constexpr ULONGLONG kDriverReadyMillis = 5000;
+constexpr char kSetupExtendMessage[] = "On the PC, open Aedux and select Set up Extend.";
+}  // namespace
+
+DisplayBridge::DisplayBridge(flutter::BinaryMessenger* messenger, HWND window)
+    : window_(window), channel_(messenger, "aedux/display",
                &flutter::StandardMethodCodec::GetInstance()) {
   channel_.SetMethodCallHandler(
-      [this](const auto& call, auto result) { Handle(call, *result); });
+      [this](const auto& call, auto result) { Handle(call, std::move(result)); });
 }
 
 DisplayBridge::~DisplayBridge() {
   channel_.SetMethodCallHandler(nullptr);
+  if (setup_reply_) KillTimer(window_, kDriverSetupTimer);
   Remove();
 }
 
-void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& result) {
+DisplayBridge::ExtendStatus DisplayBridge::DriverStatus() const {
+  if (!WindowsCapture::IsSupported()) return ExtendStatus::kUnavailable;
+  if (RestartPending()) return ExtendStatus::kRestartRequired;
+  if (aedux::VirtualDisplay::DriverAvailable()) return ExtendStatus::kReady;
+  return aedux::ExtendSetupHelperPresent() ? ExtendStatus::kSetupRequired
+                                          : ExtendStatus::kUnavailable;
+}
+
+bool DisplayBridge::RestartPending() const {
+  return restart_pending_ || aedux::ExtendSetupRestartPending();
+}
+
+void DisplayBridge::StartDriverSetup(std::unique_ptr<Result> reply) {
+  if (setup_reply_) {
+    reply->Error("setup_running", "Extend setup is already running.");
+    return;
+  }
+  switch (DriverStatus()) {
+    case ExtendStatus::kReady:
+      reply->Success(Value(std::string("installed")));
+      return;
+    case ExtendStatus::kRestartRequired:
+      reply->Success(Value(std::string("restartRequired")));
+      return;
+    case ExtendStatus::kUnavailable:
+      reply->Error("setup_unavailable", "Extend setup is unavailable on this PC.");
+      return;
+    case ExtendStatus::kSetupRequired:
+      break;
+  }
+
+  if (!SetTimer(window_, kDriverSetupTimer, kDriverSetupPollMillis, nullptr)) {
+    reply->Error("setup_failed", "Windows could not start Extend setup. Try again.");
+    return;
+  }
+  try {
+    std::packaged_task<DWORD()> run([window = window_] { return aedux::RunExtendSetup(window); });
+    setup_outcome_ = run.get_future();
+    std::thread(std::move(run)).detach();
+    setup_reply_ = std::move(reply);
+  } catch (...) {
+    KillTimer(window_, kDriverSetupTimer);
+    setup_outcome_ = {};
+    reply->Error("setup_failed", "Windows could not start Extend setup. Try again.");
+  }
+}
+
+bool DisplayBridge::HandleTimer(WPARAM timer) {
+  if (timer != kDriverSetupTimer || !setup_reply_) return false;
+
+  DWORD outcome = ERROR_SUCCESS;
+  if (setup_outcome_.valid()) {
+    if (setup_outcome_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return true;
+    try {
+      outcome = setup_outcome_.get();
+    } catch (...) {
+      outcome = ERROR_GEN_FAILURE;
+    }
+    if (outcome == ERROR_SUCCESS) driver_ready_deadline_ = GetTickCount64() + kDriverReadyMillis;
+  }
+
+  if (outcome == ERROR_SUCCESS && !aedux::VirtualDisplay::DriverAvailable()) {
+    if (GetTickCount64() < driver_ready_deadline_) return true;
+    outcome = ERROR_DEVICE_NOT_AVAILABLE;
+  }
+
+  KillTimer(window_, kDriverSetupTimer);
+  auto reply = std::move(setup_reply_);
+  switch (outcome) {
+    case ERROR_SUCCESS:
+      reply->Success(Value(std::string("installed")));
+      break;
+    case ERROR_CANCELLED:
+      reply->Success(Value(std::string("cancelled")));
+      break;
+    case ERROR_SUCCESS_REBOOT_REQUIRED:
+      restart_pending_ = true;
+      reply->Success(Value(std::string("restartRequired")));
+      break;
+    case ERROR_INVALID_IMAGE_HASH:
+      reply->Error("setup_untrusted", "Windows could not verify Extend setup. Reinstall Aedux using a trusted installer.");
+      break;
+    case ERROR_DEVICE_NOT_AVAILABLE:
+      reply->Error("setup_failed", "The Aedux display driver did not start. Try setup again.");
+      break;
+    case ERROR_ACCESS_DENIED:
+    case ERROR_ELEVATION_REQUIRED:
+      reply->Error("setup_failed", "Extend setup needs administrator approval. Try again with an administrator account.");
+      break;
+    default:
+      reply->Error("setup_failed", "Windows could not install the display driver (error " +
+          std::to_string(outcome) + "). Try again.");
+      break;
+  }
+  return true;
+}
+
+void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, std::unique_ptr<Result> reply) {
+  if (call.method_name() == "setupWindowsExtend") {
+    StartDriverSetup(std::move(reply));
+    return;
+  }
+  auto& result = *reply;
   if (call.method_name() == "usbAdapters") {
     result.Success(Value(UsbAdapters()));
     return;
   }
   if (call.method_name() == "canExtend") {
-    result.Success(Value(WindowsCapture::IsSupported() && aedux::VirtualDisplay::DriverAvailable()));
+    result.Success(Value(DriverStatus() == ExtendStatus::kReady));
+    return;
+  }
+  if (call.method_name() == "windowsExtendStatus") {
+    const char* status = "unavailable";
+    switch (DriverStatus()) {
+      case ExtendStatus::kReady: status = "ready"; break;
+      case ExtendStatus::kSetupRequired: status = "setupRequired"; break;
+      case ExtendStatus::kRestartRequired: status = "restartRequired"; break;
+      case ExtendStatus::kUnavailable: break;
+    }
+    result.Success(Value(std::string(status)));
     return;
   }
   if (call.method_name() == "create") {
@@ -47,6 +171,10 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
       result.Error("display_size", "Unsupported monitor size.");
       return;
     }
+    if (RestartPending()) {
+      result.Error("driver_restart_required", "Restart the PC to finish Extend setup.");
+      return;
+    }
     switch (display_.Create({*w, *h})) {
       case CreateResult::kCreated:
         result.Success(Value(std::string("driver-display")));
@@ -55,10 +183,10 @@ void DisplayBridge::Handle(const flutter::MethodCall<Value>& call, Result& resul
         result.Error("display_busy", "A virtual display is already active.");
         break;
       case CreateResult::kDriverMissing:
-        result.Error("driver_missing", "Install the Aedux virtual display driver.");
+        result.Error("driver_missing", kSetupExtendMessage);
         break;
       case CreateResult::kDriverUpgrade:
-        result.Error("driver_upgrade", "Update the Aevro virtual display driver to use this monitor size.");
+        result.Error("driver_upgrade", kSetupExtendMessage);
         break;
       case CreateResult::kUnavailable:
         Remove();

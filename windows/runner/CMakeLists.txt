@@ -8,6 +8,7 @@ project(runner LANGUAGES CXX)
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
   "display_bridge.cpp"
+  "extend_setup.cpp"
   "virtual_display.cpp"
   "windows_capture.cpp"
   "capture_diagnostics.cpp"
@@ -34,6 +35,11 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_MAJOR=${FLUTT
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_MINOR=${FLUTTER_VERSION_MINOR}")
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_PATCH=${FLUTTER_VERSION_PATCH}")
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTTER_VERSION_BUILD}")
+if(AEVRO_SIGNED_DRIVER_DIR)
+  string(TOUPPER "${AEDUX_EXTEND_SIGNER_SHA256}" EXTEND_SIGNER_FINGERPRINT)
+  target_compile_definitions(${BINARY_NAME} PRIVATE
+    "AEDUX_EXTEND_SIGNER_SHA256=\"${EXTEND_SIGNER_FINGERPRINT}\"")
+endif()
 
 # Disable Windows macros that collide with C++ standard library functions.
 target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX" "LIB_WEBRTC_API_DLL" "RTC_DESKTOP_DEVICE")
@@ -45,7 +51,8 @@ set(AEDUX_LIBWEBRTC "${FLUTTER_MANAGED_DIR}/ephemeral/.plugin_symlinks/flutter_w
 target_include_directories(${BINARY_NAME} PRIVATE "${AEDUX_LIBWEBRTC}/include")
 target_link_libraries(${BINARY_NAME} PRIVATE
   "${AEDUX_LIBWEBRTC}/lib/libwebrtc.dll.lib"
-  "iphlpapi.lib" "ws2_32.lib" "cfgmgr32.lib" "dwmapi.lib" "setupapi.lib" "d3d11.lib" "windowsapp.lib")
+  "iphlpapi.lib" "ws2_32.lib" "cfgmgr32.lib" "dwmapi.lib" "setupapi.lib" "d3d11.lib" "windowsapp.lib"
+  "advapi32.lib" "crypt32.lib" "ole32.lib" "shell32.lib" "wintrust.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

@@ -11,12 +11,29 @@ Install Go 1.23 or later when building either desktop host. The host build bundl
 - Android receiver: `flutter build apk --debug`.
 - iOS receiver: `flutter build ios --no-codesign`. Use a signed build for device testing.
 - macOS host: `flutter build macos`. macOS 13 or later with Screen Recording permission is required for ScreenCaptureKit. Extend uses the private `CGVirtualDisplay` interface, so test each proposed macOS version and hardware configuration before listing it as supported.
-- Windows host: `flutter build windows`. Extend uses Windows Graphics Capture and requires the Aedux IddCx driver on Windows 11. Build `windows/virtual_display_driver/IddSampleDriver.vcxproj` with the Windows Driver Kit using the matching architecture. For distribution, submit the driver package for Microsoft signing. Set `AEVRO_SIGNED_DRIVER_DIR` to the signed, architecture-matched package before configuring a clean Windows release build. The build includes the package in `driver/` alongside the installer. Run `install_aedux_display.exe path\to\IddSampleDriver.inf` from an elevated prompt with the signed package, and restart if the installer returns exit code 3010. The host app runs as a normal user. Its driver handle owns the virtual monitor.
+- Windows host: `flutter build windows`. The host can launch on Windows 11 before driver installation. Extend uses Windows Graphics Capture and the Aedux IddCx driver. The host runs as a normal user and owns the virtual monitor through a driver handle. For driver development, build `windows/virtual_display_driver/IddSampleDriver.vcxproj` with the Windows Driver Kit. A plain Flutter build can use an installed compatible driver. To install a signed package manually for development, run `install_aedux_display.exe path\to\IddSampleDriver.inf` from an elevated prompt. Restart Windows if the helper returns `3010`.
 - Run `flutter analyze` and `flutter test`. The connection and session tests use loopback networking.
 
 Open Aedux on both devices. To connect over Wi-Fi, tap the computer under **Nearby computers** on the phone. Choose **Generate QR** on the computer, then tap **Scan QR** on the phone. You can also select **Show connection QR** on the computer and **Scan connection QR** on the phone. After the scan, approve **Start Extend** on the computer. Each new session needs approval. Update both apps before connecting.
 
 Discovery uses UDP 42618. Connection requests and signaling use HTTPS on TCP 42617. Wi-Fi also needs to allow peer-to-peer WebRTC traffic. If discovery is unavailable, scan the host QR. Extend retains the same virtual monitor while the session recovers within its lease.
+
+## Package the Windows release
+
+Use an x64 Windows build machine with Flutter, Go, the Visual Studio C++ desktop workload, Windows SDK SignTool, and NSIS 3.11 or later. Build the x64 driver with the WDK and submit its package for [Microsoft signing](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings). Use the returned INF, catalog, and DLL for the driver version in the checkout.
+
+From a Visual Studio Developer PowerShell, use a trusted code-signing certificate with an accessible private key in the current user's Personal store:
+
+```powershell
+.\windows\installer\package.ps1 `
+  -SignedDriverDirectory C:\release\signed-driver `
+  -SigningCertificateThumbprint <certificate-thumbprint> `
+  -TimestampUrl <RFC-3161-timestamp-URL>
+```
+
+Pass `-SignToolPath` or `-MakeNsisPath` if the tools are installed outside the defaults. If the developer shell lacks `VCToolsRedistDir`, set `-RuntimeDirectory` to the C++ toolset's x64 `Microsoft.VC*.CRT` redistributable directory. Update the bundled redistributable when rebuilding against a serviced toolset.
+
+The script verifies the catalog against the INF and DLL using Windows driver policy. It builds Flutter with the signed package embedded in the Extend helper, signs the executables, then builds and signs a single installer under `build\windows\installer`. The app checks the helper against the same signing certificate before requesting elevation. The main installer runs per user and installs the USB relay and runtime alongside the app. The signed helper runs when the user selects **Set up Extend**.
 
 ## USB tethering
 
@@ -34,7 +51,14 @@ For release verification, test Extend on a physical phone with Wi-Fi on and off.
 4. Record OS build, CPU architecture, Android hardware, negotiated resolution, and measured fps. Compare matched 1080p Extend runs using the same physical receiver, network, and motion sequence. Film the source and receiver together with a high-speed camera to measure p50 and p95 glass-to-glass latency. The targets are 1080p at 60 fps on capable devices and under 80 ms on the test network.
 5. For macOS, archive in Xcode with a Developer ID team and hardened runtime. Export the signed host app for direct distribution. Verify signing, submit the archive with `xcrun notarytool submit <zip> --keychain-profile <profile> --wait`, and staple the app with `xcrun stapler staple <app>` before creating the download archive. Check the final archive on a clean Mac. The Mac App Store requires public APIs.
 
-A production Windows driver signature and macOS Developer ID credentials are required to complete distribution. Publish the compatibility matrix after the native release checks pass. Linux host support starts in v2.
+A production Windows driver signature, Windows publisher certificate, and macOS Developer ID credentials are required to complete distribution. Publish the compatibility matrix after the native release checks pass. Linux host support starts in v2.
+
+### Windows installer and Extend
+
+- Install the signed setup file from a standard account on a clean Windows 11 x64 test machine with no Aedux driver, developer tools, or separately installed Visual C++ runtime. Confirm setup and launch require no elevation. Check the Start menu shortcut and Installed apps entry.
+- Select **Set up Extend**, cancel the first elevation prompt, and verify Aedux stays open and reports cancellation. Retry with administrator credentials and verify the driver appears in Device Manager. Exercise a rejected installation and a restart-required result. In the restart case, verify Aedux still asks for a restart after reopening, then confirm Extend readiness after reboot. Verify a compatible driver skips setup and an older driver can be updated.
+- On the same PC and a physical Android phone, connect over Wi-Fi and USB after driver setup. Verify the appropriate Aedux firewall permissions where prompted. Open **Settings > System > Display**, move a window onto the additional display, and confirm it appears on the phone. Disconnect and confirm Windows removes the virtual display.
+- Close Aedux and run a newer installer. Confirm the Start menu shortcut still works and application settings survive. Remove Aedux through **Installed apps** and verify its per-user files and shortcuts are removed.
 
 ## Display settings
 

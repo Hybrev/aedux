@@ -1,14 +1,12 @@
 # Project-level configuration.
-cmake_minimum_required(VERSION 3.14)
+cmake_minimum_required(VERSION 3.15)
+# Explicitly opt in to modern CMake behaviors before selecting the toolchain.
+cmake_policy(VERSION 3.15...3.25)
 project(aedux LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
 set(BINARY_NAME "aedux")
-
-# Explicitly opt in to modern CMake behaviors to avoid warnings with recent
-# versions of CMake.
-cmake_policy(VERSION 3.14...3.25)
 
 # Define build configuration option.
 get_property(IS_MULTICONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
@@ -50,6 +48,15 @@ set(FLUTTER_MANAGED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/flutter")
 add_subdirectory(${FLUTTER_MANAGED_DIR})
 
 # Application build; see runner/CMakeLists.txt.
+set(AEVRO_SIGNED_DRIVER_DIR "$ENV{AEVRO_SIGNED_DRIVER_DIR}")
+set(AEDUX_EXTEND_SIGNER_SHA256 "$ENV{AEDUX_EXTEND_SIGNER_SHA256}")
+if(AEVRO_SIGNED_DRIVER_DIR)
+  string(LENGTH "${AEDUX_EXTEND_SIGNER_SHA256}" SIGNER_LENGTH)
+  if(NOT SIGNER_LENGTH EQUAL 64 OR
+     NOT AEDUX_EXTEND_SIGNER_SHA256 MATCHES "^[0-9A-Fa-f]+$")
+    message(FATAL_ERROR "Set AEDUX_EXTEND_SIGNER_SHA256 to the helper signing certificate SHA-256 fingerprint.")
+  endif()
+endif()
 add_subdirectory("runner")
 
 
@@ -57,7 +64,25 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
-add_executable(install_aedux_display "virtual_display_driver/install_driver.cpp")
+if(AEVRO_SIGNED_DRIVER_DIR)
+  file(TO_CMAKE_PATH "${AEVRO_SIGNED_DRIVER_DIR}" SIGNED_DRIVER_RESOURCE_DIR)
+  foreach(DRIVER_FILE IN ITEMS IddSampleDriver.inf IddSampleDriver.cat IddSampleDriver.dll)
+    if(NOT EXISTS "${SIGNED_DRIVER_RESOURCE_DIR}/${DRIVER_FILE}")
+      message(FATAL_ERROR "Signed Aedux driver package is missing ${DRIVER_FILE}.")
+    endif()
+  endforeach()
+  configure_file("virtual_display_driver/driver_package.rc.in" "driver_package.rc" @ONLY)
+  add_executable(install_aedux_display WIN32
+    "virtual_display_driver/install_driver.cpp" "${CMAKE_CURRENT_BINARY_DIR}/driver_package.rc")
+  target_compile_definitions(install_aedux_display PRIVATE AEDUX_EMBEDDED_DRIVER)
+  set_property(TARGET install_aedux_display PROPERTY
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  # Resolve the elevated helper's imports from System32.
+  target_link_options(install_aedux_display PRIVATE "/DEPENDENTLOADFLAG:0x800")
+  target_link_libraries(install_aedux_display PRIVATE "advapi32.lib" "ole32.lib")
+else()
+  add_executable(install_aedux_display "virtual_display_driver/install_driver.cpp")
+endif()
 apply_standard_settings(install_aedux_display)
 target_link_libraries(install_aedux_display PRIVATE "newdev.lib" "setupapi.lib")
 
@@ -79,16 +104,6 @@ set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
 
 install(TARGETS ${BINARY_NAME} install_aedux_display RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
-
-set(AEVRO_SIGNED_DRIVER_DIR "$ENV{AEVRO_SIGNED_DRIVER_DIR}" CACHE PATH
-  "Directory containing the architecture-matched signed virtual display package")
-if(AEVRO_SIGNED_DRIVER_DIR)
-  install(FILES
-    "${AEVRO_SIGNED_DRIVER_DIR}/IddSampleDriver.inf"
-    "${AEVRO_SIGNED_DRIVER_DIR}/IddSampleDriver.cat"
-    "${AEVRO_SIGNED_DRIVER_DIR}/IddSampleDriver.dll"
-    DESTINATION "${CMAKE_INSTALL_PREFIX}/driver" COMPONENT Runtime)
-endif()
 
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/runner/aedux-usb-relay.exe"
   DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)
