@@ -19,8 +19,17 @@ class MyApp extends StatelessWidget {
   const MyApp({super.key});
 
   @override
-  Widget build(BuildContext context) =>
-      MaterialApp(title: 'Aedux', theme: aeduxTheme(), home: const _Startup());
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'Aedux',
+    theme: aeduxTheme(),
+    darkTheme: aeduxTheme(brightness: Brightness.dark),
+    highContrastTheme: aeduxTheme(highContrast: true),
+    highContrastDarkTheme: aeduxTheme(
+      brightness: Brightness.dark,
+      highContrast: true,
+    ),
+    home: const _Startup(),
+  );
 }
 
 class _Startup extends StatefulWidget {

@@ -40,7 +40,7 @@ class HostService extends ChangeNotifier {
     usb,
     leaseDuration,
     _notify,
-    _setError,
+    _reportCaptureError,
   );
   late final _requests = HostRequests(
     _connections,
@@ -56,6 +56,9 @@ class HostService extends ChangeNotifier {
   bool settingUpExtend = false;
   String? extendSetupMessage;
   String? error;
+  bool starting = false;
+  bool screenAccessDenied = false;
+  bool checkingScreenAccess = false;
   HttpServer? _server;
   HttpServer? _usbServer;
   bool _refreshingUsb = false;
@@ -91,7 +94,10 @@ class HostService extends ChangeNotifier {
   bool get listening => _server != null;
   int? get localPort => _server?.port;
   Future<void> start({bool loopbackOnly = false}) async {
-    if (_closed) return;
+    if (_closed || starting || listening) return;
+    starting = true;
+    error = null;
+    _notify();
     try {
       if (supportsExtendQuality) {
         try {
@@ -167,12 +173,37 @@ class HostService extends ChangeNotifier {
         error = 'Discovery is unavailable. Use the connection QR.';
       }
     } catch (_) {
-      error = 'Could not start the local host. Check Wi-Fi and reopen Aedux.';
+      error = 'Could not start the local host.';
+    } finally {
+      starting = false;
+      _notify();
     }
-    _notify();
   }
 
   void _setError(String message) => error = message;
+
+  void _reportCaptureError(LinkException failure) {
+    screenAccessDenied = failure is ScreenRecordingAccessDenied;
+    error = failure.message;
+  }
+
+  Future<void> recheckScreenAccess() async {
+    if (_closed || checkingScreenAccess || !screenAccessDenied) return;
+    checkingScreenAccess = true;
+    final previousError = error;
+    _notify();
+    try {
+      if (await capture.requestScreenAccess()) {
+        screenAccessDenied = false;
+        if (error == previousError) error = null;
+      }
+    } on LinkException catch (failure) {
+      if (error == previousError) error = failure.message;
+    } finally {
+      checkingScreenAccess = false;
+      _notify();
+    }
+  }
 
   void _notify() {
     if (!_closed) notifyListeners();

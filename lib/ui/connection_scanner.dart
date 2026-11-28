@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
@@ -5,9 +6,10 @@ import '../session/local_link.dart';
 import 'shared.dart';
 
 class ConnectionScanner extends StatefulWidget {
-  const ConnectionScanner({super.key, this.expectedPin});
+  const ConnectionScanner({super.key, this.expectedPin, this.onUseLink});
 
   final String? expectedPin;
+  final VoidCallback? onUseLink;
 
   @override
   State<ConnectionScanner> createState() => _ConnectionScannerState();
@@ -16,6 +18,25 @@ class ConnectionScanner extends StatefulWidget {
 class _ConnectionScannerState extends State<ConnectionScanner> {
   String? _error;
   bool _finished = false;
+  int _scannerAttempt = 0;
+
+  Future<void> _openSettings() async {
+    try {
+      await const MethodChannel('aedux/device_info')
+          .invokeMethod<void>('openAppSettings');
+    } on PlatformException {
+      _showSettingsFallback();
+    } on MissingPluginException {
+      _showSettingsFallback();
+    }
+  }
+
+  void _showSettingsFallback() {
+    if (!mounted) return;
+    setState(() {
+      _error = 'Open Aedux in Android Settings to allow camera access.';
+    });
+  }
 
   void _detect(BarcodeCapture capture) {
     if (_finished || !mounted || ModalRoute.of(context)?.isCurrent != true) {
@@ -42,10 +63,7 @@ class _ConnectionScannerState extends State<ConnectionScanner> {
   Widget build(BuildContext context) => SetupPage(
     title: 'Scan connection QR',
     sections: [
-      const Text(
-        'Scan the connection QR on your computer.',
-        style: TextStyle(color: graphite),
-      ),
+      const Text('Scan the connection QR on your computer.'),
       if (_error case final error?) ...[
         const SizedBox(height: 12),
         StatusText(error, icon: Icons.warning_amber_outlined),
@@ -58,6 +76,7 @@ class _ConnectionScannerState extends State<ConnectionScanner> {
           child: AspectRatio(
             aspectRatio: 1.2,
             child: MobileScanner(
+              key: ValueKey(_scannerAttempt),
               onDetect: _detect,
               overlayBuilder: (context, bounds) => IgnorePointer(
                 child: Center(
@@ -72,27 +91,53 @@ class _ConnectionScannerState extends State<ConnectionScanner> {
                   ),
                 ),
               ),
-              errorBuilder: (context, error) => ColoredBox(
-                color: cloudWhite,
-                child: Center(
-                  child: SingleChildScrollView(
-                    child: StatusPanel(
-                      title:
-                          error.errorCode ==
-                              MobileScannerErrorCode.permissionDenied
-                          ? 'Camera access is off'
-                          : 'Camera unavailable',
-                      icon: Icons.no_photography_outlined,
+              errorBuilder: (context, error) {
+                final denied =
+                    error.errorCode == MobileScannerErrorCode.permissionDenied;
+                return ColoredBox(
+                  color: Theme.of(context).scaffoldBackgroundColor,
+                  child: Center(
+                    child: SingleChildScrollView(
+                      child: StatusPanel(
+                        title: denied
+                            ? 'Camera access is off'
+                            : 'Camera unavailable',
+                        icon: Icons.no_photography_outlined,
+                        action: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            if (denied)
+                              CloudButton(
+                                onPressed: _openSettings,
+                                child: const Text('Open Settings'),
+                              ),
+                            CloudButton(
+                              variant: CloudButtonVariant.secondary,
+                              onPressed: () => setState(() {
+                                _error = null;
+                                _scannerAttempt++;
+                              }),
+                              child: const Text('Retry camera'),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
           ),
         ),
       ),
     ],
     actions: [
+      if (widget.onUseLink case final useLink?)
+        CloudButton(
+          onPressed: useLink,
+          child: const Text('Use connection link'),
+        ),
       CloudButton(
         variant: CloudButtonVariant.secondary,
         onPressed: () {

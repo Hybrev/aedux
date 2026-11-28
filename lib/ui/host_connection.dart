@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -21,6 +22,12 @@ class HostConnectionQr extends StatefulWidget {
 
 class _HostConnectionQrState extends State<HostConnectionQr> {
   String? _address;
+  String? _copiedLink;
+
+  Future<void> _copyLink(String link) async {
+    await Clipboard.setData(ClipboardData(text: link));
+    if (mounted) setState(() => _copiedLink = link);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -39,7 +46,7 @@ class _HostConnectionQrState extends State<HostConnectionQr> {
       children: [
         Semantics(
           liveRegion: true,
-          child: SectionHeading('Scan to connect over ${transport.label}'),
+          child: SectionHeading('Connect over ${transport.label}'),
         ),
         if (!wired && host.addresses.length > 1)
           CloudSelect<String>(
@@ -49,7 +56,9 @@ class _HostConnectionQrState extends State<HostConnectionQr> {
             options: {for (final ip in host.addresses) ip: ip},
           ),
         if (invite != null) ...[
-          const Text('Scan this QR in Aedux on your phone.'),
+          const Text(
+            'Scan this QR or paste the connection link in Aedux on your phone.',
+          ),
           Align(
             child: Semantics(
               container: true,
@@ -67,6 +76,13 @@ class _HostConnectionQrState extends State<HostConnectionQr> {
               ),
             ),
           ),
+          CloudButton(
+            variant: CloudButtonVariant.secondary,
+            onPressed: () => _copyLink(invite.qr),
+            child: const Text('Copy connection link'),
+          ),
+          if (_copiedLink == invite.qr)
+            const StatusText('Connection link copied', icon: Icons.check),
           const Text('Expires after 3 minutes.'),
         ] else
           const StatusText(

@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../platform/desktop_capture.dart';
@@ -16,10 +20,116 @@ class HostPage extends StatefulWidget {
 }
 
 class _HostPageState extends State<HostPage> {
+  static const _sessionMenu = MethodChannel('aedux/session_menu');
+
   final _connectionKey = GlobalKey();
   final _settingsKey = GlobalKey();
 
   HostService get host => widget.host;
+  ({bool canShowConnection, bool canDisconnect})? _menuState;
+  bool _settingsUnavailable = false;
+
+  bool get _canShowConnection =>
+      host.listening &&
+      host.canExtend &&
+      !host.busy &&
+      !host.connectionPending &&
+      host.inviteTransport == null &&
+      host.connectedDevice == null;
+
+  @override
+  void initState() {
+    super.initState();
+    if (Platform.isMacOS) {
+      _sessionMenu.setMethodCallHandler(_handleSessionMenu);
+      host.addListener(_syncSessionMenu);
+      _syncSessionMenu();
+    }
+  }
+
+  @override
+  void didUpdateWidget(HostPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (Platform.isMacOS && !identical(oldWidget.host, host)) {
+      oldWidget.host.removeListener(_syncSessionMenu);
+      host.addListener(_syncSessionMenu);
+      _syncSessionMenu();
+    }
+  }
+
+  @override
+  void dispose() {
+    if (Platform.isMacOS) {
+      host.removeListener(_syncSessionMenu);
+      _sessionMenu.setMethodCallHandler(null);
+      unawaited(_updateSessionMenu(false, false));
+    }
+    super.dispose();
+  }
+
+  Future<void> _handleSessionMenu(MethodCall call) async {
+    switch (call.method) {
+      case 'showConnection':
+        if (_canShowConnection) await host.showConnectionQr(LinkTransport.lan);
+      case 'disconnect':
+        if (host.connectedDevice != null) await host.endSession();
+      default:
+        throw MissingPluginException();
+    }
+  }
+
+  void _syncSessionMenu() {
+    final state = (
+      canShowConnection: _canShowConnection,
+      canDisconnect: host.connectedDevice != null,
+    );
+    if (state == _menuState) return;
+    _menuState = state;
+    unawaited(_updateSessionMenu(state.canShowConnection, state.canDisconnect));
+  }
+
+  Future<void> _updateSessionMenu(bool canShow, bool canDisconnect) async {
+    try {
+      await _sessionMenu.invokeMethod<void>('update', {
+        'canShowConnection': canShow,
+        'canDisconnect': canDisconnect,
+      });
+    } on MissingPluginException {
+      // Hosts running without the native menu keep the in-window controls.
+    }
+  }
+
+  Future<void> _openScreenRecordingSettings() async {
+    final opened = await DesktopCapture.openScreenRecordingSettings();
+    if (mounted) setState(() => _settingsUnavailable = !opened);
+  }
+
+  Widget _screenRecordingNotice() => StatusPanel(
+    title: 'Screen recording access is off',
+    icon: Icons.error_outline,
+    detail: _settingsUnavailable
+        ? 'In System Settings, go to Privacy & Security, open Screen & System Audio Recording, and allow Aedux.'
+        : 'Allow Aedux in Screen & System Audio Recording, then check access.',
+    action: Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        CloudButton(
+          onPressed: _openScreenRecordingSettings,
+          child: const Text('Open System Settings'),
+        ),
+        CloudButton(
+          variant: CloudButtonVariant.secondary,
+          onPressed: host.checkingScreenAccess
+              ? null
+              : host.recheckScreenAccess,
+          child: Text(
+            host.checkingScreenAccess ? 'Checking access…' : 'Check access',
+          ),
+        ),
+      ],
+    ),
+  );
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -27,8 +137,10 @@ class _HostPageState extends State<HostPage> {
     builder: (context, _) {
       final device = host.connectedDevice;
       final notices = <Widget>[
-        if (host.error case final error?)
-          StatusPanel(title: error, icon: Icons.error_outline),
+        if (Platform.isMacOS && host.screenAccessDenied && device == null)
+          _screenRecordingNotice()
+        else if (host.listening && host.error != null)
+          StatusPanel(title: host.error!, icon: Icons.error_outline),
         if (host.connectionMessage case final message?)
           StatusPanel(title: message, icon: Icons.info_outline),
       ];
@@ -133,7 +245,17 @@ class _HostConnection extends StatelessWidget {
     spacing: 24,
     children: [
       const ScreenTitle('Connect a display', desktop: true),
-      if (!host.listening)
+      if (!host.listening && host.error != null && !host.starting)
+        StatusPanel(
+          title: 'Could not start the local host',
+          icon: Icons.error_outline,
+          detail: 'Check your network connection and try again.',
+          action: CloudButton(
+            onPressed: host.start,
+            child: const Text('Retry'),
+          ),
+        )
+      else if (!host.listening)
         const StatusText('Starting local host…', icon: Icons.sync)
       else if (!host.canExtend)
         _ExtendStatus(host)
@@ -185,7 +307,7 @@ class _ExtendStatus extends StatelessWidget {
           : host.extendUnavailable,
       icon: settingUp ? Icons.sync : Icons.info_outline,
       detail: settingUp
-          ? 'Approve the Windows prompt to install the display driver.'
+          ? 'Follow any Windows prompts while Aedux sets up the display driver.'
           : canSetUp
           ? 'Windows needs the Aedux display driver to use your phone as a second monitor.'
           : null,
@@ -385,7 +507,12 @@ class _SessionDetail extends StatelessWidget {
     spacing: 12,
     children: [
       Flexible(
-        child: Text(label, style: const TextStyle(color: graphite)),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
       ),
       Flexible(
         child: Text(value, style: Theme.of(context).textTheme.titleMedium),

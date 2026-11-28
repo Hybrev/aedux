@@ -25,6 +25,14 @@ enum WindowsExtendStatus { ready, setupRequired, restartRequired, unavailable }
 
 enum ExtendSetupResult { installed, cancelled, restartRequired }
 
+class ScreenRecordingAccessDenied extends LinkException {
+  const ScreenRecordingAccessDenied()
+    : super(description, HttpStatus.forbidden);
+
+  static const description =
+      'Allow Aedux in Screen & System Audio Recording, then reconnect.';
+}
+
 class DesktopCapture {
   bool get supportsExtendQuality => Platform.isMacOS;
   bool get supportsWindowsExtendSetup => Platform.isWindows;
@@ -79,10 +87,25 @@ class DesktopCapture {
     } on MissingPluginException {
       throw _displayBridgeUnavailable;
     } on PlatformException catch (failure) {
+      if (failure.code == 'screen_access_denied') {
+        throw const ScreenRecordingAccessDenied();
+      }
       throw LinkException(
         failure.message ?? 'The Mac could not check screen recording access.',
-        failure.code == 'screen_access_denied' ? 403 : 503,
+        HttpStatus.serviceUnavailable,
       );
+    }
+  }
+
+  static Future<bool> openScreenRecordingSettings() async {
+    if (!Platform.isMacOS) return false;
+    try {
+      return await _channel.invokeMethod<bool>('openScreenRecordingSettings') ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
     }
   }
 
@@ -92,10 +115,7 @@ class DesktopCapture {
     List<int> refreshRates = const [60],
   }) async {
     if (!await requestScreenAccess()) {
-      throw const LinkException(
-        'Allow screen recording on the Mac in Privacy & Security, then reconnect.',
-        403,
-      );
+      throw const ScreenRecordingAccessDenied();
     }
 
     final captureResolution = resolution.lines;
@@ -172,9 +192,12 @@ class DesktopCapture {
       throw _displayBridgeUnavailable;
     } on PlatformException catch (failure) {
       if (created) await _remove();
+      if (failure.code == 'screen_access_denied') {
+        throw const ScreenRecordingAccessDenied();
+      }
       throw LinkException(
         failure.message ?? 'Could not capture the virtual monitor.',
-        failure.code == 'screen_access_denied' ? 403 : 409,
+        HttpStatus.conflict,
       );
     } catch (_) {
       if (created) await _remove();

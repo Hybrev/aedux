@@ -38,6 +38,10 @@
     result([self.display canExtend] ? @YES : @NO);
   } else if ([call.method isEqualToString:@"requestScreenAccess"]) {
     [self requestScreenAccess:result];
+  } else if ([call.method isEqualToString:@"openScreenRecordingSettings"]) {
+    NSURL *settings = [NSURL URLWithString:
+        @"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"];
+    result(@([[NSWorkspace sharedWorkspace] openURL:settings]));
   } else if ([call.method isEqualToString:@"create"]) {
     NSDictionary *arguments = [call.arguments isKindOfClass:NSDictionary.class]
         ? call.arguments : nil;
@@ -129,12 +133,11 @@
   BOOL denied = [error.domain isEqualToString:SCStreamErrorDomain] &&
       error.code == SCStreamErrorUserDeclined;
   NSString *message = denied
-      ? @"ScreenCaptureKit was denied access. Enable Aedux in Screen & System Audio Recording, then quit and reopen the Mac host."
-      : @"ScreenCaptureKit could not list the Mac displays.";
+      ? @"Screen recording access is off."
+      : @"The Mac could not read its display list.";
   return [FlutterError errorWithCode:denied ? @"screen_access_denied" : @"screen_access_failed"
-                             message:[NSString stringWithFormat:@"%@ (%@ %ld)",
-                                     message, error.domain, (long)error.code]
-                             details:nil];
+                             message:message
+                             details:@{@"domain": error.domain, @"code": @(error.code)}];
 }
 
 @end

@@ -23,8 +23,10 @@ class CloudButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     final style = cloudButtonStyle(
       variant,
+      colors: colors,
       reduceMotion: MediaQuery.disableAnimationsOf(context),
     );
     final content = icon == null
@@ -39,7 +41,7 @@ class CloudButton extends StatelessWidget {
             ],
           );
     return FocusRing(
-      color: isViewerButton(variant) ? Colors.white : charcoal,
+      color: isViewerButton(variant) ? Colors.white : colors.onSurface,
       child: variant == CloudButtonVariant.text
           ? TextButton(
               onPressed: onPressed,
@@ -75,14 +77,18 @@ class CloudIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => FocusRing(
-    color: dark ? Colors.white : charcoal,
+    color: dark ? Colors.white : Theme.of(context).colorScheme.onSurface,
     child: IconButton(
       tooltip: label,
       focusNode: focusNode,
       onPressed: onPressed,
       style: IconButton.styleFrom(
-        foregroundColor: dark ? Colors.white : charcoal,
-        backgroundColor: dark ? graphite : mist,
+        foregroundColor: dark
+            ? Colors.white
+            : Theme.of(context).colorScheme.onSecondaryContainer,
+        backgroundColor: dark
+            ? graphite
+            : Theme.of(context).colorScheme.secondaryContainer,
         minimumSize: const Size.square(48),
         iconSize: 18,
         visualDensity: VisualDensity.standard,
@@ -430,7 +436,7 @@ class DeviceRow extends StatelessWidget {
             : Text(detail!, style: Theme.of(context).textTheme.bodySmall),
         selected: selected,
         selectedTileColor: CloudSurfaces.of(context).selected,
-        selectedColor: charcoal,
+        selectedColor: Theme.of(context).colorScheme.onSurface,
         onTap: onTap,
         trailing: selected
             ? const ExcludeSemantics(child: Icon(Icons.check))
@@ -444,12 +450,12 @@ class FocusRing extends StatefulWidget {
   const FocusRing({
     super.key,
     required this.child,
-    this.color = charcoal,
+    this.color,
     this.radius = 10,
   });
 
   final Widget child;
-  final Color color;
+  final Color? color;
   final double radius;
 
   @override
@@ -470,7 +476,9 @@ class _FocusRingState extends State<FocusRing> {
         borderRadius: BorderRadius.circular(widget.radius + 4),
         border: Border.all(
           width: 2,
-          color: _focused ? widget.color : Colors.transparent,
+          color: _focused
+              ? (widget.color ?? Theme.of(context).colorScheme.onSurface)
+              : Colors.transparent,
         ),
       ),
       child: widget.child,

@@ -51,7 +51,9 @@ class AdaptiveForm extends StatelessWidget {
                   maxHeight: dialog ? bounds.maxHeight - 48 : bounds.maxHeight,
                 ),
                 child: Material(
-                  color: dialog ? Colors.white : cloudWhite,
+                  color: dialog
+                      ? Theme.of(context).colorScheme.surface
+                      : Theme.of(context).scaffoldBackgroundColor,
                   borderRadius: BorderRadius.circular(dialog ? 16 : 0),
                   clipBehavior: Clip.antiAlias,
                   child: KeepFocusVisible(

@@ -43,7 +43,8 @@ class ReceiverController extends ChangeNotifier {
   ReceiverState get state => _session.state;
   MediaStream? get media => _session.media;
   ValueListenable<ReceiverPerformance> get performance => _session.performance;
-  String? get message => _session.message;
+  String? _discoveryError;
+  String? get message => _session.message ?? _discoveryError;
   bool get viewing => _session.viewing;
   LinkTransport get transport => _session.transport;
 
@@ -59,10 +60,14 @@ class ReceiverController extends ChangeNotifier {
     _notify();
     try {
       final found = await _scan();
-      if (!_closed) nearby = found;
+      if (!_closed) {
+        nearby = found;
+        _discoveryError = null;
+      }
     } catch (_) {
       if (!_closed && _attempt == null && !viewing) {
-        _session.message = 'Discovery is unavailable. Scan the connection QR.';
+        _discoveryError =
+            'Discovery is unavailable. Use the connection QR or link.';
       }
     } finally {
       searching = false;
@@ -84,8 +89,12 @@ class ReceiverController extends ChangeNotifier {
       connectionStep = ConnectionStep.scanQr;
       _qrDeadline = Timer(
         connectionWindow,
-        () =>
-            _fail(attempt, const LinkException('The QR expired. Start again.')),
+        () => _fail(
+          attempt,
+          const LinkException(
+            'The connection invitation expired. Start again.',
+          ),
+        ),
       );
       _notify();
     } catch (failure) {

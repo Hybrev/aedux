@@ -20,7 +20,7 @@ class HostSessions {
   final UsbTether usb;
   final Duration leaseDuration;
   final void Function() _notify;
-  final void Function(String) _reportError;
+  final void Function(LinkException) _reportError;
   _UsbReservation? _usbReservation;
   _HostSession? _session;
   _SessionAttempt? _attempt;
@@ -103,7 +103,9 @@ class HostSessions {
     if (!busy && (_session?.deadline.isBefore(now) ?? false)) {
       unawaited(
         endSession().catchError((Object _) {
-          _reportError('Could not cleanly close the desktop session.');
+          _reportError(
+            const LinkException('Could not cleanly close the desktop session.'),
+          );
           _notify();
         }),
       );
@@ -295,7 +297,7 @@ class HostSessions {
           );
         } on LinkException catch (failure) {
           if (isAuthorized() && !attempt.cancelled) {
-            _reportError(failure.message);
+            _reportError(failure);
           }
           rethrow;
         }

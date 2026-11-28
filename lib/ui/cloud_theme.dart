@@ -15,15 +15,31 @@ bool isViewerButton(CloudButtonVariant variant) =>
 
 ButtonStyle cloudButtonStyle(
   CloudButtonVariant variant, {
+  required ColorScheme colors,
   required bool reduceMotion,
 }) {
   final (background, hover, foreground) = switch (variant) {
-    CloudButtonVariant.primary => (charcoal, graphite, Colors.white),
-    CloudButtonVariant.secondary => (mist, silver, charcoal),
-    CloudButtonVariant.text => (Colors.transparent, mist, charcoal),
+    CloudButtonVariant.primary => (
+      colors.primary,
+      Color.lerp(colors.primary, colors.onPrimary, 0.18)!,
+      colors.onPrimary,
+    ),
+    CloudButtonVariant.secondary => (
+      colors.secondaryContainer,
+      colors.surfaceContainerHighest,
+      colors.onSecondaryContainer,
+    ),
+    CloudButtonVariant.text => (
+      Colors.transparent,
+      colors.secondaryContainer,
+      colors.onSurface,
+    ),
     CloudButtonVariant.viewer => (Colors.white, silver, charcoal),
     CloudButtonVariant.viewerSecondary => (graphite, graphite, Colors.white),
   };
+  final viewer = isViewerButton(variant);
+  final pressedBackground = viewer ? Colors.white : colors.surface;
+  final pressedForeground = viewer ? charcoal : colors.onSurface;
   return ButtonStyle(
     animationDuration: reduceMotion
         ? Duration.zero
@@ -39,23 +55,26 @@ ButtonStyle cloudButtonStyle(
     elevation: const WidgetStatePropertyAll(0),
     backgroundColor: WidgetStateProperty.resolveWith((states) {
       if (states.contains(WidgetState.disabled)) {
-        return variant == CloudButtonVariant.text ? Colors.transparent : silver;
+        return variant == CloudButtonVariant.text
+            ? Colors.transparent
+            : viewer
+            ? silver
+            : colors.surfaceContainerHighest;
       }
-      if (states.contains(WidgetState.pressed)) return Colors.white;
+      if (states.contains(WidgetState.pressed)) return pressedBackground;
       if (states.contains(WidgetState.hovered)) return hover;
       return background;
     }),
     foregroundColor: WidgetStateProperty.resolveWith((states) {
-      if (states.contains(WidgetState.disabled)) return graphite;
-      if (states.contains(WidgetState.pressed)) return charcoal;
+      if (states.contains(WidgetState.disabled)) {
+        return viewer ? graphite : colors.onSurfaceVariant;
+      }
+      if (states.contains(WidgetState.pressed)) return pressedForeground;
       return foreground;
     }),
     side: WidgetStateProperty.resolveWith((states) {
       if (states.contains(WidgetState.pressed)) {
-        return BorderSide(
-          color: isViewerButton(variant) ? graphite : charcoal,
-          width: 2,
-        );
+        return BorderSide(color: pressedForeground, width: 2);
       }
       if (variant == CloudButtonVariant.viewerSecondary &&
           states.contains(WidgetState.hovered)) {
@@ -107,30 +126,54 @@ class CloudSurfaces extends ThemeExtension<CloudSurfaces> {
   }
 }
 
-ThemeData aeduxTheme() {
-  const colors = ColorScheme.light(
-    primary: charcoal,
-    onPrimary: Colors.white,
-    secondary: graphite,
-    onSecondary: Colors.white,
-    secondaryContainer: mist,
-    onSecondaryContainer: charcoal,
-    surface: Colors.white,
-    onSurface: charcoal,
-    onSurfaceVariant: graphite,
-    outline: slate,
-    outlineVariant: silver,
-    surfaceTint: Colors.transparent,
-    inverseSurface: charcoal,
-    onInverseSurface: Colors.white,
-    inversePrimary: silver,
-  );
+ThemeData aeduxTheme({
+  Brightness brightness = Brightness.light,
+  bool highContrast = false,
+}) {
+  final dark = brightness == Brightness.dark;
+  final foreground = dark
+      ? (highContrast ? Colors.white : cloudWhite)
+      : (highContrast ? Colors.black : charcoal);
+  final canvas = dark ? (highContrast ? Colors.black : charcoal) : cloudWhite;
+  final surface = dark ? const Color(0xff262626) : Colors.white;
+  final supporting = highContrast ? foreground : (dark ? silver : graphite);
+  final selected = dark ? const Color(0xff353535) : mist;
+  final outline = highContrast ? foreground : slate;
+  final colors =
+      ColorScheme.fromSeed(
+        seedColor: charcoal,
+        brightness: brightness,
+        dynamicSchemeVariant: DynamicSchemeVariant.monochrome,
+      ).copyWith(
+        primary: foreground,
+        onPrimary: canvas,
+        secondary: supporting,
+        onSecondary: canvas,
+        secondaryContainer: selected,
+        onSecondaryContainer: foreground,
+        surface: surface,
+        onSurface: foreground,
+        onSurfaceVariant: supporting,
+        surfaceContainerHighest: dark ? const Color(0xff494949) : silver,
+        outline: outline,
+        outlineVariant: highContrast ? foreground : (dark ? graphite : silver),
+        surfaceTint: Colors.transparent,
+        inverseSurface: foreground,
+        onInverseSurface: canvas,
+        inversePrimary: canvas,
+      );
   final theme = ThemeData(
     colorScheme: colors,
     fontFamily: 'IBM Plex Sans',
-    scaffoldBackgroundColor: cloudWhite,
+    scaffoldBackgroundColor: canvas,
     visualDensity: VisualDensity.standard,
-    extensions: const [CloudSurfaces()],
+    extensions: [
+      CloudSurfaces(
+        selected: selected,
+        viewer: highContrast ? Colors.black : charcoal,
+        viewerSecondary: highContrast ? Colors.white : silver,
+      ),
+    ],
   );
   const headingWeight = FontWeight.w500;
   const labelWeight = FontWeight.w400;
@@ -178,7 +221,6 @@ ThemeData aeduxTheme() {
             fontSize: 13,
             height: 18 / 13,
             fontWeight: labelWeight,
-            color: graphite,
           ),
           labelLarge: TextStyle(
             fontSize: 14,
@@ -190,10 +232,12 @@ ThemeData aeduxTheme() {
         ),
       );
   return theme.copyWith(
-    textTheme: textTheme,
-    appBarTheme: const AppBarThemeData(
-      backgroundColor: cloudWhite,
-      foregroundColor: charcoal,
+    textTheme: textTheme.copyWith(
+      bodySmall: textTheme.bodySmall?.copyWith(color: supporting),
+    ),
+    appBarTheme: AppBarThemeData(
+      backgroundColor: canvas,
+      foregroundColor: foreground,
       elevation: 0,
       scrolledUnderElevation: 0,
       centerTitle: false,
@@ -204,7 +248,7 @@ ThemeData aeduxTheme() {
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       titleTextStyle: textTheme.headlineMedium,
     ),
-    dividerTheme: const DividerThemeData(color: silver, space: 1),
+    dividerTheme: DividerThemeData(color: colors.outlineVariant, space: 1),
     inputDecorationTheme: InputDecorationThemeData(
       filled: true,
       errorMaxLines: 6,
@@ -212,19 +256,19 @@ ThemeData aeduxTheme() {
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(8),
-        borderSide: const BorderSide(color: slate),
+        borderSide: BorderSide(color: colors.outline),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(8),
-        borderSide: const BorderSide(color: slate),
+        borderSide: BorderSide(color: foreground, width: 2),
       ),
       errorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(8),
-        borderSide: const BorderSide(color: charcoal, width: 2),
+        borderSide: BorderSide(color: colors.error, width: 2),
       ),
       focusedErrorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(8),
-        borderSide: const BorderSide(color: charcoal, width: 2),
+        borderSide: BorderSide(color: colors.error, width: 2),
       ),
     ),
   );

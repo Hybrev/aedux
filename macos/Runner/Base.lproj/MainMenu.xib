@@ -33,8 +33,6 @@
                                 </connections>
                             </menuItem>
                             <menuItem isSeparatorItem="YES" id="VOq-y0-SEH"/>
-                            <menuItem title="Preferences…" keyEquivalent="," id="BOF-NM-1cW"/>
-                            <menuItem isSeparatorItem="YES" id="wFC-TO-SCJ"/>
                             <menuItem title="Services" id="NMo-om-nkz">
                                 <modifierMask key="keyEquivalentModifierMask"/>
                                 <menu key="submenu" title="Services" systemMenu="services" id="hz9-B4-Xy5"/>
@@ -298,6 +296,25 @@
                         </items>
                     </menu>
                 </menuItem>
+                <menuItem title="Session" id="ses-mn-top">
+                    <modifierMask key="keyEquivalentModifierMask"/>
+                    <menu key="submenu" title="Session" autoenablesItems="NO" id="ses-mn-sub">
+                        <items>
+                            <menuItem title="Show Connection QR" enabled="NO" id="ses-mn-sqr">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <connections>
+                                    <action selector="showConnection:" target="QvC-M9-y7g" id="ses-ac-sqr"/>
+                                </connections>
+                            </menuItem>
+                            <menuItem title="Disconnect" enabled="NO" id="ses-mn-end">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <connections>
+                                    <action selector="disconnect:" target="QvC-M9-y7g" id="ses-ac-end"/>
+                                </connections>
+                            </menuItem>
+                        </items>
+                    </menu>
+                </menuItem>
                 <menuItem title="Window" id="aUF-d1-5bR">
                     <modifierMask key="keyEquivalentModifierMask"/>
                     <menu key="submenu" title="Window" systemMenu="window" id="Td7-aD-5lo">
@@ -338,6 +355,10 @@
                 <rect key="frame" x="0.0" y="0.0" width="800" height="600"/>
                 <autoresizingMask key="autoresizingMask"/>
             </view>
+            <connections>
+                <outlet property="showConnectionItem" destination="ses-mn-sqr" id="ses-ou-sqr"/>
+                <outlet property="disconnectItem" destination="ses-mn-end" id="ses-ou-end"/>
+            </connections>
         </window>
     </objects>
 </document>

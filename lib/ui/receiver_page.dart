@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../session/local_link.dart';
@@ -26,7 +27,11 @@ class _ReceiverPageState extends State<ReceiverPage> {
 
   ReceiverController get receiver => widget.receiver;
 
-  Future<void> _scan() async {
+  Future<void> _scan() => _openPairing(useLink: false);
+
+  Future<void> _useLink() => _openPairing(useLink: true);
+
+  Future<void> _openPairing({required bool useLink}) async {
     if (_scanning) return;
     _scanning = true;
     final nearbyRequest = receiver.nearbyRequest;
@@ -36,7 +41,45 @@ class _ReceiverPageState extends State<ReceiverPage> {
     try {
       invite = await Navigator.of(context).push<ConnectionInvite>(
         MaterialPageRoute(
-          builder: (_) => ConnectionScanner(expectedPin: expectedPin),
+          builder: (_) => StatefulBuilder(
+            builder: (context, setRouteState) => ListenableBuilder(
+              listenable: receiver,
+              builder: (context, _) {
+                if (nearbyRequest != null &&
+                    receiver.nearbyRequest != nearbyRequest) {
+                  final computer = receiver.nearby
+                      .where((item) => item.host.pin == expectedPin)
+                      .firstOrNull;
+                  return SetupPage(
+                    title: 'Connection invitation expired',
+                    sections: const [
+                      Text('Start pairing again to get a new invitation.'),
+                    ],
+                    actions: [
+                      if (computer != null)
+                        CloudButton(
+                          onPressed: () {
+                            Navigator.pop(context);
+                            unawaited(receiver.requestNearby(computer));
+                          },
+                          child: const Text('Start pairing again'),
+                        ),
+                      CloudButton(
+                        variant: CloudButtonVariant.secondary,
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('Back to connections'),
+                      ),
+                    ],
+                  );
+                }
+                if (useLink) return _PairingLinkForm(expectedPin: expectedPin);
+                return ConnectionScanner(
+                  expectedPin: expectedPin,
+                  onUseLink: () => setRouteState(() => useLink = true),
+                );
+              },
+            ),
+          ),
         ),
       );
     } finally {
@@ -106,7 +149,7 @@ class _ReceiverPageState extends State<ReceiverPage> {
                   ConnectionStep.waitingForQr =>
                     'Choose Generate QR on ${receiver.pendingComputer}.',
                   ConnectionStep.scanQr =>
-                    'The QR is ready on ${receiver.pendingComputer}.',
+                    'Scan the QR or copy the connection link on ${receiver.pendingComputer}.',
                   ConnectionStep.waitingForApproval =>
                     'Approve Extend on the computer.',
                 },
@@ -118,6 +161,12 @@ class _ReceiverPageState extends State<ReceiverPage> {
             actions: [
               if (step == ConnectionStep.scanQr)
                 CloudButton(onPressed: _scan, child: const Text('Scan QR')),
+              if (step == ConnectionStep.scanQr)
+                CloudButton(
+                  onPressed: _useLink,
+                  variant: CloudButtonVariant.secondary,
+                  child: const Text('Use connection link'),
+                ),
               CloudButton(
                 onPressed: receiver.cancelConnection,
                 variant: CloudButtonVariant.secondary,
@@ -153,7 +202,7 @@ class _ReceiverPageState extends State<ReceiverPage> {
               const StatusPanel(
                 title: 'No nearby computers',
                 icon: Icons.desktop_windows_outlined,
-                detail: 'Use the same Wi-Fi network or scan the host QR.',
+                detail: 'Use the same Wi-Fi network, or use the connection QR or link.',
               ),
             for (final host in receiver.nearby)
               DeviceRow(
@@ -167,13 +216,121 @@ class _ReceiverPageState extends State<ReceiverPage> {
               ),
           ],
         ),
-        connectionActions: CloudButton(
-          onPressed: _scan,
-          icon: const Icon(Icons.qr_code_scanner),
-          child: const Text('Scan connection QR'),
+        connectionActions: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 8,
+          children: [
+            CloudButton(
+              onPressed: _scan,
+              icon: const Icon(Icons.qr_code_scanner),
+              child: const Text('Scan connection QR'),
+            ),
+            CloudButton(
+              onPressed: _useLink,
+              variant: CloudButtonVariant.secondary,
+              child: const Text('Use connection link'),
+            ),
+          ],
         ),
       );
     },
+  );
+}
+
+class _PairingLinkForm extends StatefulWidget {
+  const _PairingLinkForm({this.expectedPin});
+
+  final String? expectedPin;
+
+  @override
+  State<_PairingLinkForm> createState() => _PairingLinkFormState();
+}
+
+class _PairingLinkFormState extends State<_PairingLinkForm> {
+  final _link = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _link.dispose();
+    super.dispose();
+  }
+
+  Future<void> _paste() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
+    final text = data?.text?.trim();
+    if (text == null || text.isEmpty) {
+      setState(() => _error = 'Copy the connection link first.');
+      return;
+    }
+    _link.text = text;
+    if (_error != null) setState(() => _error = null);
+  }
+
+  void _submit() {
+    final raw = _link.text.trim();
+    if (raw.isEmpty) {
+      setState(() => _error = 'Enter the connection link from your computer.');
+      return;
+    }
+    final ConnectionInvite invite;
+    try {
+      invite = ConnectionInvite.fromQr(raw);
+    } on LinkException {
+      setState(
+        () =>
+            _error = 'Copy a new connection link from Aedux on your computer.',
+      );
+      return;
+    }
+    if (widget.expectedPin case final expected?) {
+      if (invite.host.pin != expected ||
+          invite.host.transport != LinkTransport.lan) {
+        setState(
+          () => _error = 'Use the connection link from the selected computer.',
+        );
+        return;
+      }
+    }
+    Navigator.pop(context, invite);
+  }
+
+  @override
+  Widget build(BuildContext context) => AdaptiveForm(
+    title: 'Use connection link',
+    children: [
+      const Text(
+        'Choose Copy connection link in Aedux on your computer, then paste it here.',
+      ),
+      const SizedBox(height: 16),
+      FormFieldInput(
+        controller: _link,
+        label: 'Connection link',
+        keyboardType: TextInputType.url,
+        error: _error,
+        onChanged: (_) {
+          if (_error != null) setState(() => _error = null);
+        },
+        onSubmit: _submit,
+      ),
+      const SizedBox(height: 16),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          CloudButton(
+            onPressed: _paste,
+            variant: CloudButtonVariant.secondary,
+            child: const Text('Paste link'),
+          ),
+          CloudButton(
+            onPressed: _submit,
+            child: const Text('Request approval'),
+          ),
+        ],
+      ),
+    ],
   );
 }
 

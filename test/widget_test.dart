@@ -130,6 +130,25 @@ class _WindowsSetupHost extends ResolutionTestHost {
   }
 }
 
+class _StartupRetryHost extends ResolutionTestHost {
+  _StartupRetryHost(super.store, super.identity) {
+    active = false;
+    error = 'Could not start the local host.';
+  }
+
+  bool ready = false;
+
+  @override
+  bool get listening => ready;
+
+  @override
+  Future<void> start({bool loopbackOnly = false}) async {
+    ready = true;
+    error = null;
+    update();
+  }
+}
+
 class _Client extends Fake implements LocalClient {
   final calls = <(String, Json)>[];
   String next = 'waiting';
@@ -230,6 +249,31 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Show connection QR'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Host startup failure replaces progress and can be retried', (
+    tester,
+  ) async {
+    final identity = (await tester.runAsync(() async {
+      final directory = await Directory.systemTemp.createTemp('aedux-startup-');
+      try {
+        return await HostIdentity.load(LocalStore(directory));
+      } finally {
+        await directory.delete(recursive: true);
+      }
+    }))!;
+    final host = _StartupRetryHost(LocalStore(Directory.systemTemp), identity);
+    addTearDown(host.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(theme: aeduxTheme(), home: HostPage(host)),
+    );
+    expect(find.text('Could not start the local host'), findsOneWidget);
+    expect(find.text('Starting local host…'), findsNothing);
+    await tester.tap(find.widgetWithText(CloudButton, 'Retry'));
+    await tester.pumpAndSettle();
+    expect(find.text('Show connection QR'), findsOneWidget);
+    expect(find.text('Could not start the local host'), findsNothing);
   });
 
   test('App text roles use the bundled IBM Plex Sans weights', () {
