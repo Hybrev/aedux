@@ -4,6 +4,7 @@ import 'dart:ui' show DisplayFeature, DisplayFeatureType, DisplayFeatureState;
 
 import 'package:aedux/platform/desktop_capture.dart';
 import 'package:aedux/platform/receiver_device_name.dart';
+import 'package:aedux/platform/usb_tether.dart';
 import 'package:aedux/session/display_size.dart';
 import 'package:aedux/session/host_service.dart';
 import 'package:aedux/session/local_link.dart';
@@ -21,7 +22,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 class ResolutionTestHost extends HostService {
-  ResolutionTestHost(LocalStore store, HostIdentity identity)
+  ResolutionTestHost(LocalStore store, HostIdentity identity, {super.usb})
     : super(store, identity, DesktopCapture(), 'Test computer') {
     canExtend = true;
     addresses = ['192.0.2.1'];
@@ -36,9 +37,15 @@ class ResolutionTestHost extends HostService {
   ConnectionPrompt? connectionPrompt;
   @override
   LinkTransport? inviteTransport;
+  @override
+  String? connectionMessage;
 
   final _inviteSecret = randomToken();
   bool? decision;
+  Future<void>? issueQrGate;
+  Future<bool>? generationResult;
+  int qrRequests = 0;
+  int decisionRequests = 0;
 
   void update() => notifyListeners();
 
@@ -64,6 +71,8 @@ class ResolutionTestHost extends HostService {
 
   @override
   Future<void> showConnectionQr(LinkTransport transport) async {
+    qrRequests++;
+    if (issueQrGate case final gate?) await gate;
     inviteTransport = transport;
     update();
   }
@@ -76,8 +85,21 @@ class ResolutionTestHost extends HostService {
 
   @override
   Future<void> decideConnection(ConnectionPrompt prompt, bool approved) async {
+    decisionRequests++;
+    if (approved && prompt.generateQr) {
+      if (generationResult case final result?) {
+        final succeeded = await result;
+        if (connectionPrompt != prompt) return;
+        if (!succeeded) {
+          error = 'Could not read the computer’s network address.';
+          update();
+          return;
+        }
+      }
+      inviteTransport = prompt.transport;
+    }
+    error = null;
     decision = approved;
-    if (approved && prompt.generateQr) inviteTransport = prompt.transport;
     connectionPrompt = null;
     update();
   }
@@ -102,6 +124,16 @@ class ResolutionTestHost extends HostService {
     active = false;
     update();
   }
+}
+
+class _TestUsbTether extends UsbTether {
+  _TestUsbTether() {
+    selectedId = 'usb';
+    adapters = const [UsbAdapter('usb', 'Tether', '192.0.2.2', 1)];
+  }
+
+  @override
+  String get address => '192.0.2.2';
 }
 
 class _WindowsSetupHost extends ResolutionTestHost {
@@ -389,7 +421,9 @@ void main() {
     expect(find.text('1256 × 1080 px'), findsOneWidget);
   });
 
-  testWidgets('Host shows two distinct approvals at 200% text', (tester) async {
+  testWidgets('Host QR and both approvals use dialogs at 200% text', (
+    tester,
+  ) async {
     final host = (await tester.runAsync(() async {
       final directory = await Directory.systemTemp.createTemp(
         'aedux-host-approval-',
@@ -417,8 +451,19 @@ void main() {
     final semantics = tester.ensureSemantics();
     final standalone = find.text('Show connection QR');
     await tester.ensureVisible(standalone);
-    await tester.tap(standalone);
+    final standaloneButton = find.widgetWithText(
+      FilledButton,
+      'Show connection QR',
+    );
+    final standaloneFocus = await _focusControl(tester, standaloneButton);
+    final issueGate = Completer<void>();
+    host.issueQrGate = issueGate.future;
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(host.qrRequests, 1);
+    issueGate.complete();
     await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsOneWidget);
     await tester.ensureVisible(find.byType(QrImageView));
     await tester.pumpAndSettle();
     final qrLabel = find.byWidgetPredicate(
@@ -427,9 +472,14 @@ void main() {
     );
     expect(tester.getSemantics(qrLabel).label, 'Connection QR');
     semantics.dispose();
-    await tester.ensureVisible(find.text('Close QR'));
-    await tester.tap(find.text('Close QR'));
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pump();
+    expect(find.byType(Dialog), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    expect(host.inviteTransport, isNull);
+    expect(standaloneFocus.hasPrimaryFocus, isTrue);
 
     final id = randomToken();
     const phone = 'Phone with a long name';
@@ -441,14 +491,35 @@ void main() {
     );
     host.update();
     await tester.pumpAndSettle();
+    final dialog = find.byType(Dialog);
+    final nearbyRoute = ModalRoute.of(tester.element(dialog));
     expect(find.text('Generate a connection QR for $phone?'), findsOneWidget);
     expect(find.text('Approve'), findsNothing);
     final generate = find.widgetWithText(CloudButton, 'Generate QR');
     await tester.ensureVisible(generate);
+    final failedGeneration = Completer<bool>();
+    host.generationResult = failedGeneration.future;
+    final generateAction = tester.widget<CloudButton>(generate).onPressed!;
+    generateAction();
+    generateAction();
+    expect(host.decisionRequests, 1);
+    await tester.pump();
+    expect(find.text('Generating QR…'), findsOneWidget);
+    failedGeneration.complete(false);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: dialog,
+        matching: find.text('Could not read the computer’s network address.'),
+      ),
+      findsOneWidget,
+    );
+    host.generationResult = null;
     await _focusControl(tester, generate);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
     expect(find.byType(QrImageView), findsOneWidget);
+    expect(ModalRoute.of(tester.element(dialog)), same(nearbyRoute));
 
     host.inviteTransport = null;
     host.connectionPrompt = (
@@ -462,12 +533,60 @@ void main() {
     expect(find.text('Start Extend with $phone?'), findsOneWidget);
     expect(find.text('Connection over Wi-Fi'), findsOneWidget);
     expect(find.text('Generate QR'), findsNothing);
-    await tester.ensureVisible(find.text('Decline'));
-    await tester.tap(find.text('Decline'));
+    expect(ModalRoute.of(tester.element(dialog)), same(nearbyRoute));
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(host.decision, isFalse);
+    expect(dialog, findsNothing);
     expect(find.text('Paired devices'), findsNothing);
     expect(find.text('Mirror'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Host dismisses expired USB QR with reduced motion', (
+    tester,
+  ) async {
+    final host = (await tester.runAsync(() async {
+      final directory = await Directory.systemTemp.createTemp('aedux-usb-qr-');
+      addTearDown(() => directory.delete(recursive: true));
+      final store = LocalStore(directory);
+      return ResolutionTestHost(
+        store,
+        await HostIdentity.load(store),
+        usb: _TestUsbTether(),
+      )..active = false;
+    }))!;
+    addTearDown(host.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: aeduxTheme(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: true),
+          child: child!,
+        ),
+        home: HostPage(host),
+      ),
+    );
+    final showQr = find.text('Show USB connection QR');
+    await tester.ensureVisible(showQr);
+    await tester.tap(showQr);
+    await tester.pumpAndSettle();
+    final dialog = find.byType(Dialog);
+    expect(dialog, findsOneWidget);
+    final route = ModalRoute.of(tester.element(dialog))!;
+    expect(route.transitionDuration, Duration.zero);
+    expect(route.reverseTransitionDuration, Duration.zero);
+    expect(host.inviteTransport, LinkTransport.usb);
+    expect(find.text('Connect over USB'), findsOneWidget);
+    expect(find.byType(QrImageView), findsOneWidget);
+
+    host.inviteTransport = null;
+    host.connectionMessage = 'Connection QR expired.';
+    host.update();
+    await tester.pumpAndSettle();
+    expect(dialog, findsNothing);
+    expect(find.text('Connection QR expired.'), findsOneWidget);
+    expect(host.decisionRequests, 0);
     expect(tester.takeException(), isNull);
   });
 

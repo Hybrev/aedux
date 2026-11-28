@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../platform/desktop_capture.dart';
 import '../session/host_service.dart';
 import '../session/local_link.dart';
+import 'app_motion.dart';
 import 'host_connection.dart';
 import 'shared.dart';
 
@@ -27,11 +28,15 @@ class _HostPageState extends State<HostPage> {
 
   HostService get host => widget.host;
   ({bool canShowConnection, bool canDisconnect})? _menuState;
+  HostConnectionRoute? _connectionRoute;
+  bool _dialogSyncScheduled = false;
+  bool _issuingQr = false;
   bool _settingsUnavailable = false;
 
   bool get _canShowConnection =>
       host.listening &&
       host.canExtend &&
+      !_issuingQr &&
       !host.busy &&
       !host.connectionPending &&
       host.inviteTransport == null &&
@@ -42,25 +47,32 @@ class _HostPageState extends State<HostPage> {
     super.initState();
     if (Platform.isMacOS) {
       _sessionMenu.setMethodCallHandler(_handleSessionMenu);
-      host.addListener(_syncSessionMenu);
-      _syncSessionMenu();
     }
+    host.addListener(_syncHost);
+    _syncHost();
   }
 
   @override
   void didUpdateWidget(HostPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (Platform.isMacOS && !identical(oldWidget.host, host)) {
-      oldWidget.host.removeListener(_syncSessionMenu);
-      host.addListener(_syncSessionMenu);
-      _syncSessionMenu();
+    if (!identical(oldWidget.host, host)) {
+      oldWidget.host.removeListener(_syncHost);
+      host.addListener(_syncHost);
+      _issuingQr = false;
+      _syncHost();
     }
   }
 
   @override
   void dispose() {
+    host.removeListener(_syncHost);
+    final route = _connectionRoute;
+    if (route != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (route.isActive) route.navigator?.removeRoute(route);
+      });
+    }
     if (Platform.isMacOS) {
-      host.removeListener(_syncSessionMenu);
       _sessionMenu.setMethodCallHandler(null);
       unawaited(_updateSessionMenu(false, false));
     }
@@ -70,12 +82,71 @@ class _HostPageState extends State<HostPage> {
   Future<void> _handleSessionMenu(MethodCall call) async {
     switch (call.method) {
       case 'showConnection':
-        if (_canShowConnection) await host.showConnectionQr(LinkTransport.lan);
+        await _showConnectionQr(LinkTransport.lan);
       case 'disconnect':
         if (host.connectedDevice != null) await host.endSession();
       default:
         throw MissingPluginException();
     }
+  }
+
+  Future<void> _showConnectionQr(LinkTransport transport) async {
+    if (!_canShowConnection) return;
+    final requestedHost = host;
+    _issuingQr = true;
+    if (Platform.isMacOS) _syncSessionMenu();
+    try {
+      await requestedHost.showConnectionQr(transport);
+    } finally {
+      if (mounted && identical(host, requestedHost)) {
+        _issuingQr = false;
+        if (Platform.isMacOS) _syncSessionMenu();
+      }
+    }
+  }
+
+  void _syncHost() {
+    if (Platform.isMacOS) _syncSessionMenu();
+    if (_dialogSyncScheduled) return;
+    final route = _connectionRoute;
+    if (route == null && !HostConnectionRoute.isNeeded(host)) return;
+    if (route != null &&
+        identical(route.host, host) &&
+        HostConnectionRoute.isNeeded(host)) {
+      return;
+    }
+    _dialogSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _dialogSyncScheduled = false;
+      if (mounted) _syncConnectionRoute();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _syncConnectionRoute() {
+    final needed = HostConnectionRoute.isNeeded(host);
+    final route = _connectionRoute;
+    if (route != null) {
+      if (!route.isActive) return;
+      final navigator = route.navigator!;
+      if (!identical(route.host, host) || (!needed && !route.isCurrent)) {
+        navigator.removeRoute(route);
+      } else if (!needed) {
+        navigator.pop();
+      }
+      return;
+    }
+    if (!needed) return;
+    final next = HostConnectionRoute(context, host);
+    _connectionRoute = next;
+    unawaited(Navigator.of(context, rootNavigator: true).push(next));
+    unawaited(
+      next.completed.then((_) {
+        if (!mounted) return;
+        _connectionRoute = null;
+        _syncHost();
+      }),
+    );
   }
 
   void _syncSessionMenu() {
@@ -144,78 +215,87 @@ class _HostPageState extends State<HostPage> {
         if (host.connectionMessage case final message?)
           StatusPanel(title: message, icon: Icons.info_outline),
       ];
-      if (device != null) {
-        return SetupPage(
-          title: 'Session active',
-          desktop: true,
-          width: 600,
-          sections: [
-            for (final notice in notices) ...[
-              notice,
-              const SizedBox(height: 24),
-            ],
-            _ActiveSession(host: host, device: device),
-          ],
-        );
-      }
-      return Scaffold(
-        appBar: setupAppBar(context, desktop: true),
-        body: SafeArea(
-          top: false,
-          child: LayoutBuilder(
-            builder: (context, bounds) {
-              final wide = bounds.maxWidth >= 2 * 320 + 3 * 24;
-              final connection = Column(
-                key: _connectionKey,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                spacing: 24,
-                children: [
-                  _HostConnection(host: host),
-                  ...notices,
+      return MotionEntrance(
+        trigger: device != null,
+        animateOnMount: false,
+        child: device == null
+            ? _buildSetup(context, notices)
+            : SetupPage(
+                title: 'Session active',
+                desktop: true,
+                width: 600,
+                sections: [
+                  for (final notice in notices) ...[
+                    notice,
+                    const SizedBox(height: 24),
+                  ],
+                  _ActiveSession(host: host, device: device),
                 ],
-              );
-              final settings = _HostSettings(key: _settingsKey, host: host);
-              return KeepFocusVisible(
-                constraints: bounds,
-                child: Align(
-                  alignment: Alignment.topCenter,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: wide ? 1024 : 568),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24),
-                      child: wide
-                          ? Row(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              spacing: 24,
-                              children: [
-                                Expanded(
-                                  child: _HostPane(
-                                    'host-connection',
-                                    connection,
-                                  ),
-                                ),
-                                Expanded(
-                                  child: _HostPane('host-settings', settings),
-                                ),
-                              ],
-                            )
-                          : _HostPane(
-                              'host-stacked',
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                spacing: 32,
-                                children: [connection, settings],
-                              ),
-                            ),
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
+              ),
       );
     },
+  );
+
+  Widget _buildSetup(BuildContext context, List<Widget> notices) => Scaffold(
+    appBar: setupAppBar(context, desktop: true),
+    body: SafeArea(
+      top: false,
+      child: LayoutBuilder(
+        builder: (context, bounds) {
+          final wide = bounds.maxWidth >= 2 * 320 + 3 * 24;
+          final connection = Column(
+            key: _connectionKey,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 24,
+            children: [
+              _HostConnection(
+                host: host,
+                onShowQr: () => _showConnectionQr(LinkTransport.lan),
+              ),
+              ...notices,
+            ],
+          );
+          final settings = _HostSettings(
+            key: _settingsKey,
+            host: host,
+            onShowUsbQr: () => _showConnectionQr(LinkTransport.usb),
+          );
+          return KeepFocusVisible(
+            constraints: bounds,
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: wide ? 1024 : 568),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: wide
+                      ? Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          spacing: 24,
+                          children: [
+                            Expanded(
+                              child: _HostPane('host-connection', connection),
+                            ),
+                            Expanded(
+                              child: _HostPane('host-settings', settings),
+                            ),
+                          ],
+                        )
+                      : _HostPane(
+                          'host-stacked',
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            spacing: 32,
+                            children: [connection, settings],
+                          ),
+                        ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    ),
   );
 }
 
@@ -235,9 +315,10 @@ class _HostPane extends StatelessWidget {
 }
 
 class _HostConnection extends StatelessWidget {
-  const _HostConnection({required this.host});
+  const _HostConnection({required this.host, required this.onShowQr});
 
   final HostService host;
+  final VoidCallback onShowQr;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -259,28 +340,13 @@ class _HostConnection extends StatelessWidget {
         const StatusText('Starting local host…', icon: Icons.sync)
       else if (!host.canExtend)
         _ExtendStatus(host)
-      else if (host.connectionPrompt case final prompt?)
-        CloudPanel(
-          child: HostApproval(
-            key: ValueKey((prompt.id, prompt.generateQr)),
-            prompt: prompt,
-            onDecision: (approved) => host.decideConnection(prompt, approved),
-          ),
-        )
-      else if (host.inviteTransport case final transport?)
-        CloudPanel(
-          child: HostConnectionQr(
-            key: ValueKey(transport),
-            host: host,
-            transport: transport,
-          ),
-        )
-      else if (host.busy || host.connectionPending)
+      else if (host.busy ||
+          (host.connectionPending && !HostConnectionRoute.isNeeded(host)))
         const StatusText('Starting Extend…', icon: Icons.sync)
       else ...[
         Text('Choose ${host.name} on your phone.'),
         CloudButton(
-          onPressed: () => host.showConnectionQr(LinkTransport.lan),
+          onPressed: onShowQr,
           icon: const Icon(Icons.qr_code_2),
           child: const Text('Show connection QR'),
         ),
@@ -335,9 +401,14 @@ class _ExtendStatus extends StatelessWidget {
 }
 
 class _HostSettings extends StatelessWidget {
-  const _HostSettings({super.key, required this.host});
+  const _HostSettings({
+    super.key,
+    required this.host,
+    required this.onShowUsbQr,
+  });
 
   final HostService host;
+  final VoidCallback onShowUsbQr;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -346,7 +417,7 @@ class _HostSettings extends StatelessWidget {
     children: [
       if (host.supportsExtendQuality)
         CloudPanel(child: _StreamQualitySelect(host)),
-      CloudPanel(child: _UsbAdapterSettings(host)),
+      CloudPanel(child: _UsbAdapterSettings(host, onShowUsbQr)),
     ],
   );
 }
@@ -386,9 +457,10 @@ class _ActiveSession extends StatelessWidget {
 }
 
 class _UsbAdapterSettings extends StatelessWidget {
-  const _UsbAdapterSettings(this.host);
+  const _UsbAdapterSettings(this.host, this.onShowQr);
 
   final HostService host;
+  final VoidCallback onShowQr;
 
   @override
   Widget build(BuildContext context) {
@@ -431,9 +503,13 @@ class _UsbAdapterSettings extends StatelessWidget {
             alignment: AlignmentDirectional.centerStart,
             child: CloudButton(
               variant: CloudButtonVariant.secondary,
-              onPressed: !host.canExtend || host.busy || host.connectionPending
+              onPressed:
+                  !host.canExtend ||
+                      host.busy ||
+                      (host.connectionPending &&
+                          !HostConnectionRoute.isNeeded(host))
                   ? null
-                  : () => host.showConnectionQr(LinkTransport.usb),
+                  : onShowQr,
               child: const Text('Show USB connection QR'),
             ),
           ),

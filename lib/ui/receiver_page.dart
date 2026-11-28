@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../session/local_link.dart';
 import '../session/receiver_controller.dart';
 import 'adaptive_form.dart';
+import 'app_motion.dart';
 import 'connection_scanner.dart';
 import 'display_panes.dart';
 import 'receiver_layout.dart';
@@ -40,7 +41,8 @@ class _ReceiverPageState extends State<ReceiverPage> {
     final ConnectionInvite? invite;
     try {
       invite = await Navigator.of(context).push<ConnectionInvite>(
-        MaterialPageRoute(
+        _PairingRoute(
+          reduceMotion: MediaQuery.disableAnimationsOf(context),
           builder: (_) => StatefulBuilder(
             builder: (context, setRouteState) => ListenableBuilder(
               listenable: receiver,
@@ -50,32 +52,41 @@ class _ReceiverPageState extends State<ReceiverPage> {
                   final computer = receiver.nearby
                       .where((item) => item.host.pin == expectedPin)
                       .firstOrNull;
-                  return SetupPage(
-                    title: 'Connection invitation expired',
-                    sections: const [
-                      Text('Start pairing again to get a new invitation.'),
-                    ],
-                    actions: [
-                      if (computer != null)
+                  return MotionEntrance(
+                    trigger: 'expired',
+                    animateOnMount: false,
+                    child: SetupPage(
+                      title: 'Connection invitation expired',
+                      sections: const [
+                        Text('Start pairing again to get a new invitation.'),
+                      ],
+                      actions: [
+                        if (computer != null)
+                          CloudButton(
+                            onPressed: () {
+                              Navigator.pop(context);
+                              unawaited(receiver.requestNearby(computer));
+                            },
+                            child: const Text('Start pairing again'),
+                          ),
                         CloudButton(
-                          onPressed: () {
-                            Navigator.pop(context);
-                            unawaited(receiver.requestNearby(computer));
-                          },
-                          child: const Text('Start pairing again'),
+                          variant: CloudButtonVariant.secondary,
+                          onPressed: () => Navigator.pop(context),
+                          child: const Text('Back to connections'),
                         ),
-                      CloudButton(
-                        variant: CloudButtonVariant.secondary,
-                        onPressed: () => Navigator.pop(context),
-                        child: const Text('Back to connections'),
-                      ),
-                    ],
+                      ],
+                    ),
                   );
                 }
-                if (useLink) return _PairingLinkForm(expectedPin: expectedPin);
-                return ConnectionScanner(
-                  expectedPin: expectedPin,
-                  onUseLink: () => setRouteState(() => useLink = true),
+                return MotionEntrance(
+                  trigger: useLink,
+                  animateOnMount: false,
+                  child: useLink
+                      ? _PairingLinkForm(expectedPin: expectedPin)
+                      : ConnectionScanner(
+                          expectedPin: expectedPin,
+                          onUseLink: () => setRouteState(() => useLink = true),
+                        ),
                 );
               },
             ),
@@ -119,122 +130,148 @@ class _ReceiverPageState extends State<ReceiverPage> {
     ),
     builder: (context, viewer) {
       if (receiver.viewing) return viewer!;
-      if (_sessionEnded) {
-        return SetupPage(
-          title: 'Session ended',
-          actions: [
-            CloudButton(
-              onPressed: () => setState(() => _sessionEnded = false),
-              child: const Text('Back to connections'),
-            ),
-          ],
-          sections: const [StatusText('Disconnected', icon: Icons.check)],
-        );
-      }
-      if (receiver.connectionStep case final step?) {
-        return PopScope(
-          canPop: false,
-          onPopInvokedWithResult: (didPop, _) {
-            if (!didPop) receiver.cancelConnection();
-          },
-          child: SetupPage(
-            title: switch (step) {
-              ConnectionStep.waitingForQr => 'Waiting for a connection QR',
-              ConnectionStep.scanQr => 'Scan the host QR',
-              ConnectionStep.waitingForApproval => 'Approve on your computer',
-            },
-            sections: [
-              StatusText(
-                switch (step) {
-                  ConnectionStep.waitingForQr =>
-                    'Choose Generate QR on ${receiver.pendingComputer}.',
-                  ConnectionStep.scanQr =>
-                    'Scan the QR or copy the connection link on ${receiver.pendingComputer}.',
-                  ConnectionStep.waitingForApproval =>
-                    'Approve Extend on the computer.',
-                },
-                icon: step == ConnectionStep.scanQr
-                    ? Icons.qr_code
-                    : Icons.timelapse,
-              ),
-            ],
-            actions: [
-              if (step == ConnectionStep.scanQr)
-                CloudButton(onPressed: _scan, child: const Text('Scan QR')),
-              if (step == ConnectionStep.scanQr)
-                CloudButton(
-                  onPressed: _useLink,
-                  variant: CloudButtonVariant.secondary,
-                  child: const Text('Use connection link'),
-                ),
-              CloudButton(
-                onPressed: receiver.cancelConnection,
-                variant: CloudButtonVariant.secondary,
-                child: const Text('Cancel'),
-              ),
-            ],
-          ),
-        );
-      }
+      final step = receiver.connectionStep;
+      return MotionEntrance(
+        trigger: _sessionEnded ? 'ended' : step,
+        child: _buildConnections(step),
+      );
+    },
+  );
 
-      return ReceiverLayout(
-        message: receiver.message == null
-            ? null
-            : StatusPanel(title: receiver.message!, icon: Icons.info_outline),
-        nearbyDevices: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 8,
-          children: [
-            SectionHeading(
-              'Nearby computers',
-              action: CloudIconButton(
-                label: 'Search again',
-                icon: Icons.refresh,
-                onPressed: receiver.searching ? null : receiver.discover,
-              ),
+  Widget _buildConnections(ConnectionStep? step) {
+    if (_sessionEnded) {
+      return SetupPage(
+        title: 'Session ended',
+        actions: [
+          CloudButton(
+            onPressed: () => setState(() => _sessionEnded = false),
+            child: const Text('Back to connections'),
+          ),
+        ],
+        sections: const [StatusText('Disconnected', icon: Icons.check)],
+      );
+    }
+    if (step != null) {
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) receiver.cancelConnection();
+        },
+        child: SetupPage(
+          title: switch (step) {
+            ConnectionStep.waitingForQr => 'Waiting for a connection QR',
+            ConnectionStep.scanQr => 'Scan the host QR',
+            ConnectionStep.waitingForApproval => 'Approve on your computer',
+          },
+          sections: [
+            StatusText(
+              switch (step) {
+                ConnectionStep.waitingForQr =>
+                  'Choose Generate QR on ${receiver.pendingComputer}.',
+                ConnectionStep.scanQr =>
+                  'Scan the QR or copy the connection link on ${receiver.pendingComputer}.',
+                ConnectionStep.waitingForApproval =>
+                  'Approve Extend on the computer.',
+              },
+              icon: step == ConnectionStep.scanQr
+                  ? Icons.qr_code
+                  : Icons.timelapse,
             ),
-            if (receiver.searching)
-              const StatusPanel(
-                title: 'Searching for computers',
-                icon: Icons.sync,
-              )
-            else if (receiver.nearby.isEmpty)
-              const StatusPanel(
-                title: 'No nearby computers',
-                icon: Icons.desktop_windows_outlined,
-                detail: 'Use the same Wi-Fi network, or use the connection QR or link.',
-              ),
-            for (final host in receiver.nearby)
-              DeviceRow(
-                key: ValueKey(host.host.pin),
-                name: host.name,
-                icon: Icons.desktop_windows_outlined,
-                detail: host.extendReady == false
-                    ? 'Extend needs setup on the PC.'
-                    : host.host.address,
-                onTap: () => receiver.requestNearby(host),
-              ),
           ],
-        ),
-        connectionActions: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 8,
-          children: [
+          actions: [
+            if (step == ConnectionStep.scanQr)
+              CloudButton(onPressed: _scan, child: const Text('Scan QR')),
+            if (step == ConnectionStep.scanQr)
+              CloudButton(
+                onPressed: _useLink,
+                variant: CloudButtonVariant.secondary,
+                child: const Text('Use connection link'),
+              ),
             CloudButton(
-              onPressed: _scan,
-              icon: const Icon(Icons.qr_code_scanner),
-              child: const Text('Scan connection QR'),
-            ),
-            CloudButton(
-              onPressed: _useLink,
+              onPressed: receiver.cancelConnection,
               variant: CloudButtonVariant.secondary,
-              child: const Text('Use connection link'),
+              child: const Text('Cancel'),
             ),
           ],
         ),
       );
-    },
-  );
+    }
+
+    return ReceiverLayout(
+      message: switch (receiver.message) {
+        final message? => MotionEntrance(
+          trigger: message,
+          child: StatusPanel(title: message, icon: Icons.info_outline),
+        ),
+        null => null,
+      },
+      nearbyDevices: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [
+          SectionHeading(
+            'Nearby computers',
+            action: CloudIconButton(
+              label: 'Search again',
+              icon: Icons.refresh,
+              onPressed: receiver.searching ? null : receiver.discover,
+            ),
+          ),
+          if (receiver.searching)
+            const StatusPanel(
+              title: 'Searching for computers',
+              icon: Icons.sync,
+            )
+          else if (receiver.nearby.isEmpty)
+            const StatusPanel(
+              title: 'No nearby computers',
+              icon: Icons.desktop_windows_outlined,
+              detail: 'Use the same Wi-Fi network, or use the connection QR or link.',
+            ),
+          for (final host in receiver.nearby)
+            DeviceRow(
+              key: ValueKey(host.host.pin),
+              name: host.name,
+              icon: Icons.desktop_windows_outlined,
+              detail: host.extendReady == false
+                  ? 'Extend needs setup on the PC.'
+                  : host.host.address,
+              onTap: () => receiver.requestNearby(host),
+            ),
+        ],
+      ),
+      connectionActions: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [
+          CloudButton(
+            onPressed: _scan,
+            icon: const Icon(Icons.qr_code_scanner),
+            child: const Text('Scan connection QR'),
+          ),
+          CloudButton(
+            onPressed: _useLink,
+            variant: CloudButtonVariant.secondary,
+            child: const Text('Use connection link'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PairingRoute extends MaterialPageRoute<ConnectionInvite> {
+  _PairingRoute({required super.builder, required bool reduceMotion})
+    : _duration = reduceMotion ? Duration.zero : AppMotion.content,
+      super(allowSnapshotting: false);
+
+  final Duration _duration;
+
+  @override
+  Duration get transitionDuration => _duration;
+
+  @override
+  Duration get reverseTransitionDuration => _duration;
 }
 
 class _PairingLinkForm extends StatefulWidget {

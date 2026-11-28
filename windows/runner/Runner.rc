@@ -52,7 +52,13 @@ END
 
 // Icon with lowest ID value placed first to ensure application icon
 // remains consistent on all systems.
+#if defined(AEDUX_ICON_OUTLINED)
+IDI_APP_ICON            ICON                    "resources\\app_icon_outlined.ico"
+#elif defined(AEDUX_ICON_TRANSPARENT)
+IDI_APP_ICON            ICON                    "resources\\app_icon_transparent.ico"
+#else
 IDI_APP_ICON            ICON                    "resources\\app_icon.ico"
+#endif
 
 
 /////////////////////////////////////////////////////////////////////////////

@@ -10,8 +10,11 @@ RequestExecutionLevel user
 Name "Aedux"
 OutFile "${AEDUX_PACKAGE}"
 InstallDir "$LOCALAPPDATA\Programs\Aedux"
-Icon "..\runner\resources\app_icon.ico"
-UninstallIcon "..\runner\resources\app_icon.ico"
+!ifndef AEDUX_INSTALLER_ICON
+  !define AEDUX_INSTALLER_ICON "..\runner\resources\app_icon.ico"
+!endif
+Icon "${AEDUX_INSTALLER_ICON}"
+UninstallIcon "${AEDUX_INSTALLER_ICON}"
 VIProductVersion "${AEDUX_FILE_VERSION}"
 VIAddVersionKey "ProductName" "Aedux"
 VIAddVersionKey "FileDescription" "Aedux Setup"

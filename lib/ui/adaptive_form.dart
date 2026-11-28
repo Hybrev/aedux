@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import 'app_motion.dart';
 import 'display_panes.dart';
 import 'shared.dart';
 
@@ -14,6 +15,12 @@ Future<T?> showAdaptiveForm<T>(BuildContext context, WidgetBuilder builder) =>
         barrierDismissible: false,
         traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
         anchorPoint: largestPane(MediaQuery.of(context)).center,
+        animationStyle: MediaQuery.disableAnimationsOf(context)
+            ? AnimationStyle.noAnimation
+            : const AnimationStyle(
+                duration: AppMotion.content,
+                curve: AppMotion.curve,
+              ),
       ),
     );
 

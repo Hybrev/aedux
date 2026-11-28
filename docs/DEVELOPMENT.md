@@ -18,6 +18,15 @@ Open Aedux on both devices. To connect over Wi-Fi, tap the computer under **Near
 
 Discovery uses UDP 42618. Connection requests and signaling use HTTPS on TCP 42617. Wi-Fi also needs to allow peer-to-peer WebRTC traffic. If discovery is unavailable, scan the host QR. Extend retains the same virtual monitor while the session recovers within its lease.
 
+## Choose a launcher icon at build time
+
+Standard builds use the existing icon. Select `outlined` for the Cloud White outline on Charcoal or `transparent` for the same outline without a tile where the platform supports transparency.
+
+- **Android.** Run `AEDUX_LAUNCHER_ICON=outlined flutter build apk` or set the variable to `transparent`. Adaptive launchers can provide their own backing.
+- **Windows.** In PowerShell, set `$env:AEDUX_LAUNCHER_ICON = 'outlined'` or `'transparent'`, then run `flutter build windows` or the installer packaging script. The installer uses the corresponding icon and includes the variant in its filename. Clear the variable with `Remove-Item Env:AEDUX_LAUNCHER_ICON` to return to the standard icon.
+- **macOS and iOS.** In the Runner target’s Xcode Build Settings, set **Primary App Icon Set Name** to `AppIconOutlined` or `AppIconTransparent`. Use `AppIcon` for the standard icon. For command-line builds, run `FLUTTER_XCODE_ASSETCATALOG_COMPILER_APPICON_NAME=AppIconOutlined flutter build macos` or use the same setting with `flutter build ios`. The iOS transparent set uses a transparent Dark appearance and an opaque Charcoal fallback for the standard appearance.
+- **Web.** Run `AEDUX_LAUNCHER_ICON=outlined bash tool/build_web.sh` or set the variable to `transparent`. Pass Flutter web build flags to the script as usual. Maskable icons use Charcoal backing in either variant.
+
 ## Package the Windows release
 
 Use an x64 Windows build machine with Flutter, Go, the Visual Studio C++ desktop workload, Windows SDK SignTool, and NSIS 3.11 or later. Build the x64 driver with the WDK and submit its package for [Microsoft signing](https://learn.microsoft.com/en-us/windows-hardware/drivers/dashboard/driver-signing-offerings). Use the returned INF, catalog, and DLL for the driver version in the checkout.

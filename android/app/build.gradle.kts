@@ -4,6 +4,15 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val launcherIcon = when (val variant = providers.environmentVariable("AEDUX_LAUNCHER_ICON").orNull) {
+    null, "", "default" -> "@mipmap/ic_launcher"
+    "outlined" -> "@mipmap/ic_launcher_outlined"
+    "transparent" -> "@mipmap/ic_launcher_transparent"
+    else -> throw GradleException(
+        "Unknown AEDUX_LAUNCHER_ICON '$variant'. Use default, outlined, or transparent."
+    )
+}
+
 android {
     namespace = "com.example.aedux"
     compileSdk = flutter.compileSdkVersion
@@ -15,6 +24,7 @@ android {
     }
 
     defaultConfig {
+        manifestPlaceholders["launcherIcon"] = launcherIcon
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.example.aedux"
         // You can update the following values to match your application needs.

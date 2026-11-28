@@ -214,6 +214,65 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final (label, size) in [
+    ('wide', const Size(1040, 620)),
+    ('compact', const Size(390, 780)),
+  ]) {
+    testWidgets('$label controls animate independently of the video', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        _fixture(
+          size: size,
+          state: ReceiverState.connected,
+          onDisconnect: () {},
+        ),
+      );
+      final close = find.widgetWithIcon(IconButton, Icons.close);
+      final show = find.widgetWithIcon(IconButton, Icons.tune);
+      final controls = find.byType(ListView);
+      final video = find.byKey(_videoKey);
+      final stream = tester.element(video);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      expect(tester.widget<IconButton>(show).focusNode!.hasFocus, isTrue);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      final panelStart = tester.getTopLeft(controls);
+      final videoStart = tester.getRect(video);
+      await tester.pumpAndSettle();
+      final panelEnd = tester.getTopLeft(controls);
+      expect(
+        panelStart - panelEnd,
+        label == 'wide' ? const Offset(20, 0) : const Offset(0, 20),
+      );
+      expect(tester.element(video), same(stream));
+      expect(tester.getRect(video), videoStart);
+      expect(tester.widget<IconButton>(close).focusNode!.hasFocus, isTrue);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(close, findsNothing);
+      await tester.pumpWidget(
+        _fixture(
+          size: size,
+          state: ReceiverState.connected,
+          reduceMotion: true,
+          onDisconnect: () {},
+        ),
+      );
+      await tester.tap(show);
+      await tester.pump();
+      expect(tester.getTopLeft(controls), panelEnd);
+      expect(tester.getRect(video), videoStart);
+      expect(tester.element(video), same(stream));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('Viewer retains the stream widget when a hinge forces reflow', (
     tester,
   ) async {

@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'app_motion.dart';
+
 const cloudWhite = Color(0xfff7f7f7);
 const charcoal = Color(0xff191919);
 const graphite = Color(0xff595959);
@@ -41,9 +43,7 @@ ButtonStyle cloudButtonStyle(
   final pressedBackground = viewer ? Colors.white : colors.surface;
   final pressedForeground = viewer ? charcoal : colors.onSurface;
   return ButtonStyle(
-    animationDuration: reduceMotion
-        ? Duration.zero
-        : const Duration(milliseconds: 120),
+    animationDuration: reduceMotion ? Duration.zero : AppMotion.feedback,
     minimumSize: const WidgetStatePropertyAll(Size(48, 48)),
     padding: const WidgetStatePropertyAll(
       EdgeInsets.symmetric(horizontal: 16, vertical: 12),

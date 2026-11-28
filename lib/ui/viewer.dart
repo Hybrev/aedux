@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../session/local_link.dart';
 import '../session/receiver_controller.dart';
 import '../session/receiver_performance.dart';
+import 'app_motion.dart';
 import 'display_panes.dart';
 import 'performance_hud.dart';
 import 'rendered_stream.dart';
@@ -311,12 +312,16 @@ class _SessionViewerState extends State<SessionViewer> {
       spacing: 4,
       children: [
         ExcludeSemantics(
-          child: StatusText(
-            status,
-            icon: icon,
-            color: Colors.white,
-            live: false,
-            style: Theme.of(context).textTheme.titleLarge,
+          child: MotionEntrance(
+            trigger: status,
+            animateOnMount: false,
+            child: StatusText(
+              status,
+              icon: icon,
+              color: Colors.white,
+              live: false,
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
           ),
         ),
         Text(metadata, style: secondary),
@@ -341,22 +346,25 @@ class _SessionViewerState extends State<SessionViewer> {
               ColoredBox(color: surfaces.viewer),
             if (stageMessage != null)
               Center(
-                child: AspectRatio(
-                  aspectRatio: 16 / 9,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: surfaces.viewerStage,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Center(
-                      child: SingleChildScrollView(
-                        primary: false,
-                        padding: const EdgeInsets.all(16),
-                        child: Text(
-                          stageMessage,
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.bodyMedium
-                              ?.copyWith(color: Colors.white),
+                child: MotionEntrance(
+                  trigger: stageMessage,
+                  child: AspectRatio(
+                    aspectRatio: 16 / 9,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: surfaces.viewerStage,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Center(
+                        child: SingleChildScrollView(
+                          primary: false,
+                          padding: const EdgeInsets.all(16),
+                          child: Text(
+                            stageMessage,
+                            textAlign: TextAlign.center,
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(color: Colors.white),
+                          ),
                         ),
                       ),
                     ),
@@ -377,7 +385,11 @@ class _SessionViewerState extends State<SessionViewer> {
           if (failed &&
               widget.error != null &&
               widget.error != 'Connection lost.')
-            Text(widget.error!, style: secondary),
+            MotionEntrance(
+              trigger: widget.error,
+              animateOnMount: false,
+              child: Text(widget.error!, style: secondary),
+            ),
           if (updatingUsb)
             CloudButton(
               variant: CloudButtonVariant.viewer,

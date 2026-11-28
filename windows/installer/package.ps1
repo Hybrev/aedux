@@ -84,6 +84,21 @@ if ($env:OS -ne 'Windows_NT' -or [Runtime.InteropServices.RuntimeInformation]::O
 }
 
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$iconFile = 'app_icon.ico'
+$iconSuffix = ''
+switch ($env:AEDUX_LAUNCHER_ICON) {
+    'outlined' {
+        $iconFile = 'app_icon_outlined.ico'
+        $iconSuffix = '-outlined'
+    }
+    'transparent' {
+        $iconFile = 'app_icon_transparent.ico'
+        $iconSuffix = '-transparent'
+    }
+    { -not $_ -or $_ -eq 'default' } {}
+    default { throw 'Set AEDUX_LAUNCHER_ICON to default, outlined, or transparent.' }
+}
+$installerIcon = Join-Path $repo "windows\runner\resources\$iconFile"
 if (-not $OutputDirectory) {
     $OutputDirectory = Join-Path $repo 'build\windows\installer'
 }
@@ -188,11 +203,12 @@ try {
         $fileVersion -notmatch '^\d+\.\d+\.\d+\.\d+$') {
         throw 'The Windows executable must contain a release product and file version.'
     }
-    $installerName = "Aedux-$displayVersion-windows-x64.exe"
+    $installerName = "Aedux-$displayVersion$iconSuffix-windows-x64.exe"
     $installer = Join-Path $temporary $installerName
     Invoke-Checked $makeNsis @(
         '/WX', "/DAEDUX_PAYLOAD=$payload", "/DAEDUX_PACKAGE=$installer",
         "/DAEDUX_DISPLAY_VERSION=$displayVersion", "/DAEDUX_FILE_VERSION=$fileVersion",
+        "/DAEDUX_INSTALLER_ICON=$installerIcon",
         (Join-Path $PSScriptRoot 'Aedux.nsi')
     )
     Sign-ReleaseFile $installer

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'app_motion.dart';
 import 'edge_panel_toggle.dart';
 import 'performance_hud.dart';
 import 'shared.dart';
@@ -46,14 +47,6 @@ class ViewerLayout extends StatelessWidget {
         final gestures = MediaQuery.systemGestureInsetsOf(context);
         final wide =
             bounds.maxWidth >= 840 && bounds.maxHeight >= 280 && scale <= 1.3;
-        final panel = _SessionControls(
-          header: header,
-          actions: actions,
-          closeFocus: closePanelFocus,
-          onClose: onClosePanel,
-          compact: !wide,
-        );
-
         return FocusTraversalGroup(
           policy: WidgetOrderTraversalPolicy(),
           child: EdgePanelToggle(
@@ -82,7 +75,20 @@ class ViewerLayout extends StatelessWidget {
                   child: Semantics(liveRegion: true, label: status),
                 ),
                 LayoutId(id: _ViewerSlot.stage, child: stage),
-                if (panelVisible) LayoutId(id: _ViewerSlot.panel, child: panel),
+                if (panelVisible)
+                  LayoutId(
+                    id: _ViewerSlot.panel,
+                    child: MotionEntrance(
+                      offset: wide ? const Offset(20, 0) : const Offset(0, 20),
+                      child: _SessionControls(
+                        header: header,
+                        actions: actions,
+                        closeFocus: closePanelFocus,
+                        onClose: onClosePanel,
+                        compact: !wide,
+                      ),
+                    ),
+                  ),
                 if (buttonBounds != null)
                   LayoutId(id: _ViewerSlot.button, child: button),
                 if (hud != null)
